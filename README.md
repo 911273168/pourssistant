@@ -1,6 +1,6 @@
-# PourCast — Filter Coffee Scale Vision & Pour Coach
+# Pourssistant — Filter Coffee Scale Vision & Pour Coach
 
-**PourCast** is a browser-based filter coffee companion for **Hario V60** and **Hario Switch** brewers. It reads real-time mass from any digital coffee scale using local computer vision (7-segment OCR), filters out scale jitter and single-frame glitches, coaches your pouring speed (`Pour faster` / `On pace` / `Pour slower`), scales recipes to exact remaining bean weights (hot or Japanese iced flash-brew) with **Comandante C40** click adjustments, manages your bean cellar inventory, and reviews completed pours with **Gemini 2.5 Flash** (or a built-in offline barista engine).
+**Pourssistant** is a browser-based filter coffee companion for **Hario V60** and **Hario Switch** brewers. It reads real-time mass from any digital coffee scale using local computer vision (7-segment OCR), filters out scale jitter and single-frame glitches, coaches your pouring speed (`Pour faster` / `On pace` / `Pour slower`), scales recipes to exact remaining bean weights (hot or Japanese iced flash-brew) with **Comandante C40** grinder click adjustments, manages your bean cellar inventory, and reviews completed pours with **Gemini 2.5 Flash** (or a built-in offline barista engine).
 
 ---
 
