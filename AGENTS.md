@@ -1,6 +1,6 @@
 # AGENTS.md — Developer & AI Handoff Guide
 
-This document provides complete architectural and domain context so any developer or AI coding agent (across any Google account, IDE, or future session) can immediately understand, extend, and maintain **PourCast** without needing prior conversation history.
+This document provides complete architectural and domain context so any developer or AI coding agent (across any Google account, IDE, or future session) can immediately understand, extend, and maintain **Pourssistant** without needing prior conversation history.
 
 ---
 

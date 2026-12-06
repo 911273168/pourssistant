@@ -1,8 +1,14 @@
-import React, { useState } from 'react';
-import { Copy, Play, Plus, Save, Trash2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Copy, Play, Plus, Save, Search, Star, Trash2 } from 'lucide-react';
 import { formatSeconds } from '../engine/pacing';
 import { formatRatio } from '../engine/scaling';
-import { BrewerType, PhaseType, Recipe, RecipeStep, SwitchState } from '../types/coffee';
+import {
+  BrewerType,
+  PhaseType,
+  Recipe,
+  RecipeStep,
+  SwitchState,
+} from '../types/coffee';
 
 interface RecipeManagerProps {
   recipes: Recipe[];
@@ -10,6 +16,8 @@ interface RecipeManagerProps {
   onDeleteRecipe: (id: string) => Promise<void>;
   onUseRecipe: (id: string) => void;
 }
+
+type RatioFilter = 'all' | 'tight' | 'balanced' | 'long';
 
 function createBlankRecipe(): Recipe {
   const now = Date.now();
@@ -21,9 +29,11 @@ function createBlankRecipe(): Recipe {
     waterG: 250,
     tempC: 94,
     c40Clicks: 22,
-    grindNote: 'Medium-fine (Comandante C40 22 clicks)',
+    encoreSetting: 15,
+    grindNote: 'Medium-fine (C40 22 / Encore 15)',
     description: '',
     isPreset: false,
+    isFavorite: false,
     createdAt: now,
     updatedAt: now,
     steps: [
@@ -34,6 +44,7 @@ function createBlankRecipe(): Recipe {
         startSec: 0,
         endSec: 45,
         targetWeightG: 45,
+        tempC: 94,
         switchState: 'open',
       },
       {
@@ -43,6 +54,7 @@ function createBlankRecipe(): Recipe {
         startSec: 45,
         endSec: 120,
         targetWeightG: 250,
+        tempC: 94,
         switchState: 'open',
       },
       {
@@ -52,6 +64,7 @@ function createBlankRecipe(): Recipe {
         startSec: 120,
         endSec: 165,
         targetWeightG: 250,
+        tempC: 94,
         switchState: 'open',
       },
     ],
@@ -65,23 +78,55 @@ export const RecipeManager: React.FC<RecipeManagerProps> = ({
   onUseRecipe,
 }) => {
   const [filterBrewer, setFilterBrewer] = useState<'all' | BrewerType>('all');
+  const [favoritesOnly, setFavoritesOnly] = useState<boolean>(false);
+  const [ratioFilter, setRatioFilter] = useState<RatioFilter>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [editing, setEditing] = useState<Recipe | null>(null);
+  const [editingIsExistingCustom, setEditingIsExistingCustom] =
+    useState<boolean>(false);
 
-  const visibleRecipes = recipes.filter(
-    (r) => filterBrewer === 'all' || r.brewer === filterBrewer
-  );
+  const visibleRecipes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return recipes
+      .filter((r) => filterBrewer === 'all' || r.brewer === filterBrewer)
+      .filter((r) => !favoritesOnly || Boolean(r.isFavorite))
+      .filter((r) => {
+        if (ratioFilter === 'all') return true;
+        const ratio = r.waterG / Math.max(1, r.doseG);
+        if (ratioFilter === 'tight') return ratio < 15.5;
+        if (ratioFilter === 'balanced') return ratio >= 15.5 && ratio <= 16.5;
+        return ratio > 16.5;
+      })
+      .filter((r) => {
+        if (!q) return true;
+        const hay =
+          `${r.name} ${r.description} ${r.grindNote}`.toLowerCase();
+        return hay.includes(q);
+      })
+      .sort((a, b) => Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite)));
+  }, [recipes, filterBrewer, favoritesOnly, ratioFilter, searchQuery]);
 
-  const handleDuplicate = (recipe: Recipe) => {
+  const handleCustomize = (recipe: Recipe) => {
     const now = Date.now();
-    setEditing({
-      ...recipe,
-      id: `recipe-${now}`,
-      name: `${recipe.name} (Copy)`,
-      isPreset: false,
-      createdAt: now,
-      updatedAt: now,
-      steps: recipe.steps.map((s, idx) => ({ ...s, id: `s-${now}-${idx}` })),
-    });
+    if (recipe.isPreset) {
+      setEditingIsExistingCustom(false);
+      setEditing({
+        ...recipe,
+        id: `recipe-${now}`,
+        name: `${recipe.name} (Copy)`,
+        isPreset: false,
+        isFavorite: false,
+        createdAt: now,
+        updatedAt: now,
+        steps: recipe.steps.map((s, idx) => ({ ...s, id: `s-${now}-${idx}` })),
+      });
+    } else {
+      setEditingIsExistingCustom(true);
+      setEditing({
+        ...recipe,
+        steps: recipe.steps.map((s) => ({ ...s })),
+      });
+    }
   };
 
   const handleAddStep = () => {
@@ -96,7 +141,7 @@ export const RecipeManager: React.FC<RecipeManagerProps> = ({
       endSec: startSec + 30,
       targetWeightG: last ? last.targetWeightG : editing.waterG,
       tempC: last?.tempC ?? editing.tempC,
-      switchState: editing.brewer === 'hario-switch' ? 'open' : 'open',
+      switchState: 'open',
     };
     setEditing({ ...editing, steps: [...editing.steps, newStep] });
   };
@@ -117,51 +162,113 @@ export const RecipeManager: React.FC<RecipeManagerProps> = ({
     });
   };
 
+  const buildCleanedRecipe = (source: Recipe, saveAsNew: boolean): Recipe => {
+    const now = Date.now();
+    const sortedSteps = [...source.steps].sort((a, b) => a.startSec - b.startSec);
+    const finalWater =
+      sortedSteps[sortedSteps.length - 1]?.targetWeightG ?? source.waterG;
+    const baseName = source.name.trim() || 'Custom Filter Recipe';
+    return {
+      ...source,
+      id: saveAsNew ? `recipe-${now}` : source.id,
+      name:
+        saveAsNew && editingIsExistingCustom && !baseName.endsWith('(Copy)')
+          ? `${baseName} (Copy)`
+          : baseName,
+      isPreset: false,
+      waterG: finalWater,
+      steps: sortedSteps.map((s, idx) =>
+        saveAsNew ? { ...s, id: `s-${now}-${idx}` } : s
+      ),
+      createdAt: saveAsNew ? now : source.createdAt,
+      updatedAt: now,
+    };
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
-    const sortedSteps = [...editing.steps].sort((a, b) => a.startSec - b.startSec);
-    const finalWater =
-      sortedSteps[sortedSteps.length - 1]?.targetWeightG ?? editing.waterG;
-    await onSaveRecipe({
-      ...editing,
-      waterG: finalWater,
-      steps: sortedSteps,
-      updatedAt: Date.now(),
-    });
+    await onSaveRecipe(buildCleanedRecipe(editing, false));
     setEditing(null);
   };
+
+  const handleSaveAsNew = async () => {
+    if (!editing) return;
+    await onSaveRecipe(buildCleanedRecipe(editing, true));
+    setEditing(null);
+  };
+
+  const editorFinalWater = editing
+    ? editing.steps[editing.steps.length - 1]?.targetWeightG ?? editing.waterG
+    : 0;
 
   return (
     <div className="recipes-layout">
       <div className="recipes-toolbar panel">
-        <div className="segmented-tabs">
+        <div className="recipes-filters-group">
+          <div className="segmented-tabs">
+            <button
+              type="button"
+              className={filterBrewer === 'all' ? 'active' : ''}
+              onClick={() => setFilterBrewer('all')}
+            >
+              All ({recipes.length})
+            </button>
+            <button
+              type="button"
+              className={filterBrewer === 'v60' ? 'active' : ''}
+              onClick={() => setFilterBrewer('v60')}
+            >
+              V60
+            </button>
+            <button
+              type="button"
+              className={filterBrewer === 'hario-switch' ? 'active' : ''}
+              onClick={() => setFilterBrewer('hario-switch')}
+            >
+              Hario Switch
+            </button>
+          </div>
+
           <button
             type="button"
-            className={filterBrewer === 'all' ? 'active' : ''}
-            onClick={() => setFilterBrewer('all')}
+            className={`btn btn-sm ${favoritesOnly ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => setFavoritesOnly((f) => !f)}
           >
-            All ({recipes.length})
+            <Star size={14} fill={favoritesOnly ? 'currentColor' : 'none'} /> Favorites (
+            {recipes.filter((r) => r.isFavorite).length})
           </button>
-          <button
-            type="button"
-            className={filterBrewer === 'v60' ? 'active' : ''}
-            onClick={() => setFilterBrewer('v60')}
+
+          <select
+            className="compact-select"
+            value={ratioFilter}
+            onChange={(e) => setRatioFilter(e.target.value as RatioFilter)}
+            aria-label="Filter by bean to water ratio"
           >
-            V60
-          </button>
-          <button
-            type="button"
-            className={filterBrewer === 'hario-switch' ? 'active' : ''}
-            onClick={() => setFilterBrewer('hario-switch')}
-          >
-            Hario Switch
-          </button>
+            <option value="all">All Ratios</option>
+            <option value="tight">Tight (&lt; 1:15.5)</option>
+            <option value="balanced">Balanced (1:15.5–16.5)</option>
+            <option value="long">Long (&gt; 1:16.5)</option>
+          </select>
+
+          <div className="search-input-wrap">
+            <Search size={14} />
+            <input
+              type="text"
+              value={searchQuery}
+              placeholder="Search recipes..."
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </div>
         </div>
+
         <button
           type="button"
           className="btn btn-primary"
-          onClick={() => setEditing(createBlankRecipe())}
+          onClick={() => {
+            setEditingIsExistingCustom(false);
+            setEditing(createBlankRecipe());
+          }}
         >
           <Plus size={16} /> New Recipe
         </button>
@@ -171,7 +278,10 @@ export const RecipeManager: React.FC<RecipeManagerProps> = ({
         <form className="panel recipe-editor" onSubmit={(e) => void handleSave(e)}>
           <div className="panel-header">
             <span className="panel-title">
-              {editing.isPreset ? 'Customize Recipe' : 'Edit Recipe'}
+              {editingIsExistingCustom ? 'Edit Recipe' : 'Customize / Create Recipe'}
+              <span className="badge-soft">
+                Bean:Water {formatRatio(editing.doseG, editorFinalWater)} ({editing.doseG}g : {editorFinalWater}g)
+              </span>
             </span>
             <button
               type="button"
@@ -252,10 +362,27 @@ export const RecipeManager: React.FC<RecipeManagerProps> = ({
               />
             </div>
             <div className="form-group">
+              <label>Baratza Encore (1–40)</label>
+              <input
+                type="number"
+                min="1"
+                max="40"
+                value={editing.encoreSetting ?? ''}
+                placeholder="e.g. 14"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setEditing({
+                    ...editing,
+                    encoreSetting: val === '' ? undefined : Number(val),
+                  });
+                }}
+              />
+            </div>
+            <div className="form-group">
               <label>Grind Note</label>
               <input
                 type="text"
-                placeholder="e.g. Medium-fine (Comandante C40 ~20 clicks)"
+                placeholder="e.g. Medium-fine (C40 ~20 / Encore ~14)"
                 value={editing.grindNote}
                 onChange={(e) =>
                   setEditing({ ...editing, grindNote: e.target.value })
@@ -304,6 +431,22 @@ export const RecipeManager: React.FC<RecipeManagerProps> = ({
                   <option value="steep">Steep / Pause</option>
                   <option value="drawdown">Drawdown</option>
                 </select>
+                {editing.brewer === 'hario-switch' && (
+                  <label className="mini-num">
+                    Switch Valve
+                    <select
+                      value={step.switchState}
+                      onChange={(e) =>
+                        updateStep(idx, {
+                          switchState: e.target.value as SwitchState,
+                        })
+                      }
+                    >
+                      <option value="open">OPEN</option>
+                      <option value="closed">CLOSED</option>
+                    </select>
+                  </label>
+                )}
                 <label className="mini-num">
                   Start (s)
                   <input
@@ -353,19 +496,6 @@ export const RecipeManager: React.FC<RecipeManagerProps> = ({
                     }}
                   />
                 </label>
-                {editing.brewer === 'hario-switch' && (
-                  <select
-                    value={step.switchState}
-                    onChange={(e) =>
-                      updateStep(idx, {
-                        switchState: e.target.value as SwitchState,
-                      })
-                    }
-                  >
-                    <option value="open">Switch Open</option>
-                    <option value="closed">Switch Closed</option>
-                  </select>
-                )}
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
@@ -379,38 +509,80 @@ export const RecipeManager: React.FC<RecipeManagerProps> = ({
           </div>
 
           <div className="modal-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => void handleSaveAsNew()}
+            >
+              <Copy size={15} /> Save As New Recipe
+            </button>
             <button type="submit" className="btn btn-primary">
               <Save size={15} /> Save Recipe
             </button>
           </div>
         </form>
+      ) : visibleRecipes.length === 0 ? (
+        <div className="panel empty-state">
+          <h3>No matching recipes</h3>
+          <p>Try clearing your search, ratio, or Favorites filter.</p>
+        </div>
       ) : (
         <div className="recipes-grid">
           {visibleRecipes.map((recipe) => {
             const totalDuration =
               recipe.steps[recipe.steps.length - 1]?.endSec ?? 0;
+            const ratioText = formatRatio(recipe.doseG, recipe.waterG);
             return (
               <article key={recipe.id} className="panel recipe-card">
                 <div className="recipe-card-top">
-                  <span className={`brewer-tag ${recipe.brewer}`}>
-                    {recipe.brewer === 'hario-switch' ? 'Hario Switch' : 'V60'}
-                  </span>
-                  {recipe.isPreset && <span className="badge-soft">Preset</span>}
+                  <div className="recipe-card-badges">
+                    <span className={`brewer-tag ${recipe.brewer}`}>
+                      {recipe.brewer === 'hario-switch' ? 'Hario Switch' : 'V60'}
+                    </span>
+                    <span className="ratio-pill">Ratio {ratioText}</span>
+                    {recipe.isPreset && <span className="badge-soft">Preset</span>}
+                  </div>
+                  <button
+                    type="button"
+                    className={`fav-icon-btn ${recipe.isFavorite ? 'on' : ''}`}
+                    title={
+                      recipe.isFavorite
+                        ? 'Remove from favorites'
+                        : 'Add to favorites'
+                    }
+                    onClick={() =>
+                      void onSaveRecipe({
+                        ...recipe,
+                        isFavorite: !recipe.isFavorite,
+                        updatedAt: Date.now(),
+                      })
+                    }
+                  >
+                    <Star
+                      size={17}
+                      fill={recipe.isFavorite ? 'currentColor' : 'none'}
+                    />
+                  </button>
                 </div>
                 <h3>{recipe.name}</h3>
                 <p className="recipe-desc">{recipe.description}</p>
                 <div className="recipe-grind-line">
-                  Comandante C40:{' '}
+                  C40:{' '}
                   <strong>
                     {typeof recipe.c40Clicks === 'number'
                       ? `${recipe.c40Clicks} clicks`
-                      : 'Not set'}
+                      : '—'}
+                  </strong>{' '}
+                  · Encore:{' '}
+                  <strong>
+                    {typeof recipe.encoreSetting === 'number'
+                      ? recipe.encoreSetting
+                      : '—'}
                   </strong>
-                  {recipe.grindNote ? ` · ${recipe.grindNote}` : ''}
                 </div>
                 <div className="recipe-metrics">
                   <span>
-                    {recipe.doseG}g → {recipe.waterG}g ({formatRatio(recipe.doseG, recipe.waterG)})
+                    {recipe.doseG}g : {recipe.waterG}g ({ratioText})
                   </span>
                   <span>{recipe.tempC}°C</span>
                   <span>{formatSeconds(totalDuration)}</span>
@@ -426,9 +598,9 @@ export const RecipeManager: React.FC<RecipeManagerProps> = ({
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
-                    onClick={() => handleDuplicate(recipe)}
+                    onClick={() => handleCustomize(recipe)}
                   >
-                    <Copy size={14} /> Customize
+                    <Copy size={14} /> {recipe.isPreset ? 'Customize' : 'Edit'}
                   </button>
                   {!recipe.isPreset && (
                     <button

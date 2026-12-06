@@ -38,6 +38,7 @@ export const BeanCellar: React.FC<BeanCellarProps> = ({
 }) => {
   const [editing, setEditing] = useState<CoffeeBean | null>(null);
   const [filterInStock, setFilterInStock] = useState<boolean>(true);
+  const [restockById, setRestockById] = useState<Record<string, string>>({});
 
   const visibleBeans = filterInStock
     ? beans.filter((b) => b.remainingG > 0)
@@ -287,21 +288,44 @@ export const BeanCellar: React.FC<BeanCellarProps> = ({
                   >
                     Edit
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    title="Restock +250g"
-                    onClick={() =>
-                      void onSaveBean({
-                        ...bean,
-                        remainingG: Number((bean.remainingG + 250).toFixed(1)),
-                        initialG: Math.max(bean.initialG, bean.remainingG + 250),
-                        updatedAt: Date.now(),
-                      })
-                    }
-                  >
-                    <PackagePlus size={14} /> +250g
-                  </button>
+                  <div className="restock-inline">
+                    <input
+                      type="number"
+                      min="1"
+                      max="5000"
+                      step="1"
+                      placeholder="Restock g"
+                      value={restockById[bean.id] ?? ''}
+                      onChange={(e) =>
+                        setRestockById((prev) => ({
+                          ...prev,
+                          [bean.id]: e.target.value,
+                        }))
+                      }
+                      aria-label={`Restock amount in grams for ${bean.name}`}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      title="Add entered grams to remaining bag mass"
+                      onClick={() => {
+                        const addG = Number.parseFloat(restockById[bean.id] ?? '');
+                        if (!Number.isFinite(addG) || addG <= 0) return;
+                        const nextRemaining = Number(
+                          (bean.remainingG + addG).toFixed(1)
+                        );
+                        setRestockById((prev) => ({ ...prev, [bean.id]: '' }));
+                        void onSaveBean({
+                          ...bean,
+                          remainingG: nextRemaining,
+                          initialG: Math.max(bean.initialG, nextRemaining),
+                          updatedAt: Date.now(),
+                        });
+                      }}
+                    >
+                      <PackagePlus size={14} /> Add
+                    </button>
+                  </div>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"

@@ -151,9 +151,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 {selectedBrew.actualWaterG.toFixed(1)}g hot water (
                 {formatRatio(selectedBrew.actualDoseG, totalBeverageWater)})
                 · Drawdown {formatSeconds(selectedBrew.durationSec)} ·{' '}
-                {typeof selectedBrew.c40Clicks === 'number'
-                  ? `C40 ${selectedBrew.c40Clicks} clicks`
-                  : `Grind: ${selectedBrew.grindNote || 'Not set'}`}
+                {selectedBrew.grinderType === 'baratza-encore' &&
+                typeof selectedBrew.encoreSetting === 'number'
+                  ? `Encore ${selectedBrew.encoreSetting}`
+                  : typeof selectedBrew.c40Clicks === 'number'
+                    ? `C40 ${selectedBrew.c40Clicks} clicks`
+                    : `Grind: ${selectedBrew.grindNote || 'Not set'}`}
               </p>
             </div>
             <div className="detail-actions">

@@ -1,4 +1,4 @@
-import { Recipe, RecipeStep, ScaledRecipe, ScalingOptions } from '../types/coffee';
+import { GrinderType, Recipe, RecipeStep, ScaledRecipe, ScalingOptions } from '../types/coffee';
 
 function roundWeight(value: number): number {
   return Math.max(0, Math.round(value));
@@ -96,6 +96,11 @@ export function scaleRecipe(
       ? Math.max(8, recipe.c40Clicks + c40AdjustmentDelta)
       : undefined;
 
+  const recommendedEncoreSetting =
+    typeof recipe.encoreSetting === 'number'
+      ? Math.min(40, Math.max(1, recipe.encoreSetting + c40AdjustmentDelta))
+      : undefined;
+
   return {
     ...recipe,
     baseDoseG: recipe.doseG,
@@ -111,13 +116,18 @@ export function scaleRecipe(
     hotWaterG,
     c40AdjustmentDelta,
     recommendedC40Clicks,
+    recommendedEncoreSetting,
     steps: scaledSteps,
   };
 }
 
-export function formatC40Clicks(clicks: number, redClix = false): string {
-  const val = redClix ? clicks * 2 : clicks;
-  return redClix ? `${val} Red Clix` : `${val} clicks`;
+export function formatGrinderSetting(
+  grinder: GrinderType,
+  value: number
+): string {
+  return grinder === 'baratza-encore'
+    ? `Setting ${value}`
+    : `${value} clicks`;
 }
 
 export function formatRatio(doseG: number, waterG: number): string {

@@ -149,7 +149,7 @@ export const App: React.FC = () => {
     const payload = createBackupPayload(recipes, beans, brews);
     const dateSlug = new Date().toISOString().slice(0, 10);
     downloadTextFile(
-      `pourcast-backup-${dateSlug}.json`,
+      `pourssistant-backup-${dateSlug}.json`,
       JSON.stringify(payload, null, 2),
       'application/json'
     );
@@ -204,7 +204,7 @@ export const App: React.FC = () => {
             <Coffee size={20} />
           </div>
           <div>
-            <h1>PourCast</h1>
+            <h1>Pourssistant</h1>
             <span>V60 & Hario Switch Vision Coach</span>
           </div>
         </div>

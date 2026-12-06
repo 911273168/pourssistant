@@ -128,7 +128,9 @@ export interface ReviewContext {
     | 'iceG'
     | 'targetWaterG'
     | 'actualWaterG'
+    | 'grinderType'
     | 'c40Clicks'
+    | 'encoreSetting'
     | 'grindNote'
     | 'durationSec'
     | 'rating'
@@ -226,15 +228,22 @@ export function generateLocalBrewReview(
   }
 
   let suggestedGrindAdjustment = 'Keep current grind setting';
-  const currentC40 = brew.c40Clicks;
+  const grinder = brew.grinderType ?? 'comandante-c40';
+  const isEncore = grinder === 'baratza-encore';
+  const currentGrindNum = isEncore ? brew.encoreSetting : brew.c40Clicks;
+  const grinderName = isEncore ? 'Baratza Encore' : 'Comandante C40';
+  const unitLabel = isEncore ? 'setting' : 'clicks';
+  const minBound = isEncore ? 1 : 8;
+  const maxBound = isEncore ? 40 : 45;
+
   const finerLabel =
-    typeof currentC40 === 'number'
-      ? `Try ${Math.max(8, currentC40 - 1)}–${Math.max(8, currentC40 - 2)} clicks on Comandante C40 (1–2 finer)`
-      : 'Grind 1–2 clicks finer';
+    typeof currentGrindNum === 'number'
+      ? `Try ${Math.max(minBound, currentGrindNum - 1)}–${Math.max(minBound, currentGrindNum - 2)} ${unitLabel} on ${grinderName} (1–2 finer)`
+      : 'Grind 1–2 steps finer';
   const coarserLabel =
-    typeof currentC40 === 'number'
-      ? `Try ${currentC40 + 1}–${currentC40 + 2} clicks on Comandante C40 (1–2 coarser)`
-      : 'Grind 1–2 clicks coarser';
+    typeof currentGrindNum === 'number'
+      ? `Try ${Math.min(maxBound, currentGrindNum + 1)}–${Math.min(maxBound, currentGrindNum + 2)} ${unitLabel} on ${grinderName} (1–2 coarser)`
+      : 'Grind 1–2 steps coarser';
   const taste: TasteTag = brew.tasteTag;
   const feel: PourFeelTag = brew.pourFeel ?? '';
 
@@ -250,8 +259,8 @@ export function generateLocalBrewReview(
     );
   } else if (taste === 'balanced' && brew.rating >= 4) {
     nextTimeSuggestions.push(
-      typeof currentC40 === 'number'
-        ? `Extraction tasted balanced — lock in Comandante C40 at ${currentC40} clicks.`
+      typeof currentGrindNum === 'number'
+        ? `Extraction tasted balanced — lock in ${grinderName} at ${currentGrindNum} ${unitLabel}.`
         : 'Extraction tasted balanced — lock in this grind size and repeat.'
     );
   }
@@ -273,9 +282,9 @@ export function generateLocalBrewReview(
     );
   }
 
-  const c40Text =
-    typeof currentC40 === 'number'
-      ? `C40 ${currentC40} clicks`
+  const grindText =
+    typeof currentGrindNum === 'number'
+      ? `${isEncore ? 'Encore' : 'C40'} ${currentGrindNum}${isEncore ? '' : ' clicks'}`
       : brew.grindNote || 'grind not set';
   const styleText =
     brew.brewStyle === 'iced' && brew.iceG
@@ -283,7 +292,7 @@ export function generateLocalBrewReview(
       : '';
   const summary = `Brewed ${brew.actualDoseG}g → ${brew.actualWaterG.toFixed(
     1
-  )}g in ${formatSeconds(brew.durationSec)} (${c40Text})${styleText}. ${
+  )}g in ${formatSeconds(brew.durationSec)} (${grindText})${styleText}. ${
     watchouts.length === 0
       ? 'Clean execution with tight weight and timing control.'
       : watchouts[0]
@@ -322,7 +331,9 @@ export async function generateBrewReviewWithLlm(
     doseG: ctx.brew.actualDoseG,
     targetWaterG: ctx.brew.targetWaterG,
     actualWaterG: ctx.brew.actualWaterG,
+    grinder: ctx.brew.grinderType ?? 'comandante-c40',
     comandanteC40Clicks: ctx.brew.c40Clicks,
+    baratzaEncoreSetting: ctx.brew.encoreSetting,
     grindSetting: ctx.brew.grindNote,
     durationSec: ctx.brew.durationSec,
     scheduledDurationSec: ctx.telemetry.scheduledDurationSec,

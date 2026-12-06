@@ -63,11 +63,13 @@ export async function ensureSeedRecipes(): Promise<Recipe[]> {
       if (!prev) {
         store.put(preset);
       } else {
-        // Preserve user-adjusted grindNote & c40Clicks while ensuring new step fields (e.g. tempC) exist.
+        // Preserve user-adjusted grind settings & favorites while ensuring new preset fields exist.
         store.put({
           ...preset,
           c40Clicks: prev.c40Clicks ?? preset.c40Clicks,
+          encoreSetting: prev.encoreSetting ?? preset.encoreSetting,
           grindNote: prev.grindNote || preset.grindNote,
+          isFavorite: prev.isFavorite ?? preset.isFavorite,
           updatedAt: prev.updatedAt,
         });
       }
@@ -246,7 +248,7 @@ export function downloadTextFile(
 }
 
 export interface PourCastBackup {
-  app: 'pourcast-coffee';
+  app: 'pourssistant' | 'pourcast-coffee';
   version: number;
   exportedAt: string;
   recipes: Recipe[];
@@ -260,7 +262,7 @@ export function createBackupPayload(
   brews: BrewRecord[]
 ): PourCastBackup {
   return {
-    app: 'pourcast-coffee',
+    app: 'pourssistant',
     version: 1,
     exportedAt: new Date().toISOString(),
     recipes,
@@ -288,7 +290,7 @@ export function parseBackupPayload(rawJson: string): PourCastBackup {
     !Array.isArray(obj.brews)
   ) {
     throw new Error(
-      'Invalid PourCast backup format (missing recipes, beans, or brews arrays).'
+      'Invalid Pourssistant backup format (missing recipes, beans, or brews arrays).'
     );
   }
 
@@ -305,7 +307,7 @@ export function parseBackupPayload(rawJson: string): PourCastBackup {
   );
 
   return {
-    app: 'pourcast-coffee',
+    app: 'pourssistant',
     version: typeof obj.version === 'number' ? obj.version : 1,
     exportedAt:
       typeof obj.exportedAt === 'string'

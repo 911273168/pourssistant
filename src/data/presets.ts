@@ -11,7 +11,8 @@ export const PRESET_RECIPES: Recipe[] = [
     waterG: 250,
     tempC: 96,
     c40Clicks: 20,
-    grindNote: 'Medium-fine (Comandante C40 ~20 clicks)',
+    encoreSetting: 14,
+    grindNote: 'Medium-fine (C40 ~20 / Encore ~14)',
     description:
       'Five equal 50g pours with short pauses to maintain high slurry temperature and even extraction.',
     isPreset: true,
@@ -133,7 +134,8 @@ export const PRESET_RECIPES: Recipe[] = [
     waterG: 280,
     tempC: 90,
     c40Clicks: 26,
-    grindNote: 'Medium-coarse (Comandante C40 ~26 clicks)',
+    encoreSetting: 18,
+    grindNote: 'Medium-coarse (C40 ~26 / Encore ~18)',
     description:
       'Open percolation for crisp acidity & clarity, followed by closed immersion for body and sweetness.',
     isPreset: true,
@@ -205,7 +207,8 @@ export const PRESET_RECIPES: Recipe[] = [
     waterG: 320,
     tempC: 93,
     c40Clicks: 24,
-    grindNote: 'Medium (Comandante C40 ~24 clicks)',
+    encoreSetting: 17,
+    grindNote: 'Medium (C40 ~24 / Encore ~17)',
     description:
       'Effortless 50/50 open-then-closed Hario Switch recipe balancing sweetness and clean cup clarity.',
     isPreset: true,
@@ -266,7 +269,8 @@ export const PRESET_RECIPES: Recipe[] = [
     waterG: 300,
     tempC: 92,
     c40Clicks: 29,
-    grindNote: 'Coarse (Comandante C40 ~28-30 clicks)',
+    encoreSetting: 22,
+    grindNote: 'Coarse (C40 ~29 / Encore ~22)',
     description:
       'Classic 5-pour structure: first 40% tunes sweetness/acidity, remaining 60% controls strength.',
     isPreset: true,

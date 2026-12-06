@@ -5,6 +5,7 @@ import { createBackupPayload, parseBackupPayload } from '../../storage/db';
 import { computeBrewTelemetry, generateLocalBrewReview } from '../brewReview';
 import { recommendLocalBeanAndRecipe } from '../dailyRecommender';
 import { evaluatePourPace } from '../pacing';
+import { adjustRecipeForBeanLocal } from '../recipeAdjuster';
 import { scaleRecipe } from '../scaling';
 import { WeightSignalFilter } from '../weightFilter';
 
@@ -125,6 +126,7 @@ describe('scaleRecipe', () => {
     expect(iced.steps[iced.steps.length - 1].targetWeightG).toBe(150);
     expect(iced.c40AdjustmentDelta).toBe(-2);
     expect(iced.recommendedC40Clicks).toBe(18);
+    expect(iced.recommendedEncoreSetting).toBe(12);
 
     // Combined dose down-scale (12g) + iced (40%) => -1 dose + -2 iced = -3 clicks
     const smallIced = scaleRecipe(hoffmann, 12, {
@@ -135,6 +137,7 @@ describe('scaleRecipe', () => {
     expect(smallIced.iceG).toBe(80);
     expect(smallIced.hotWaterG).toBe(120);
     expect(smallIced.recommendedC40Clicks).toBe(17);
+    expect(smallIced.recommendedEncoreSetting).toBe(11);
   });
 });
 
@@ -306,10 +309,33 @@ describe('backupPayload', () => {
     const serialized = JSON.stringify(payload);
     const parsed = parseBackupPayload(serialized);
 
-    expect(parsed.app).toBe('pourcast-coffee');
+    expect(parsed.app).toBe('pourssistant');
     expect(parsed.recipes.length).toBe(PRESET_RECIPES.length);
     expect(parsed.beans.length).toBe(PRESET_BEANS.length);
     expect(parsed.brews.length).toBe(0);
     expect(() => parseBackupPayload('{"invalid": true}')).toThrow();
+  });
+});
+
+describe('adjustRecipeForBeanLocal', () => {
+  it('adapts a preset recipe for anaerobic natural beans and Baratza Encore', () => {
+    const hoffmann = PRESET_RECIPES[0]; // 15g, 250g, 96C, C40 20, Encore 14
+    const res = adjustRecipeForBeanLocal({
+      baseRecipe: hoffmann,
+      bean: null,
+      customBeanText: 'Anaerobic Natural Colombia',
+      twistGoal: 'sweet syrupy cup',
+      grinder: 'baratza-encore',
+    });
+
+    expect(res.source).toBe('local');
+    expect(res.adjustedRecipe.tempC).toBeLessThan(hoffmann.tempC);
+    expect(res.adjustedRecipe.encoreSetting).toBeGreaterThan(
+      hoffmann.encoreSetting!
+    );
+    expect(res.adjustedRecipe.steps[0].tempC).toBe(res.adjustedRecipe.tempC);
+    expect(res.changesSummary.some((c) => c.includes('Baratza Encore'))).toBe(
+      true
+    );
   });
 });

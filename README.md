@@ -47,7 +47,7 @@ npm run build
 ---
 
 ## Optional Gemini API Key
-PourCast works **100% offline** out of the box using its local CV/OCR engine, local barista review engine, and local daily matchmaker.  
+Pourssistant works **100% offline** out of the box using its local CV/OCR engine, local barista review engine, and local daily matchmaker.  
 To enable live **Gemini 2.5 Flash** reviews and daily vibe recommendations:
 1. Click **Gemini Key** in **Brew Studio** (or inside the post-brew review modal).
 2. Paste your Gemini API key — it is saved strictly in your browser's `localStorage` (`pourcast_gemini_api_key`) and is never committed or sent anywhere except `generativelanguage.googleapis.com`.
@@ -56,4 +56,4 @@ To enable live **Gemini 2.5 Flash** reviews and daily vibe recommendations:
 
 ## Moving Between Accounts, Browsers, or Machines
 1. **Code & Context**: Clone this repository (or unzip the exported project archive). See [AGENTS.md](./AGENTS.md) for full architecture and AI handoff context.
-2. **Your App Data (Recipes, Beans & History)**: Click **Backup** in the top navigation bar to download `pourcast-backup-YYYY-MM-DD.json`, then click **Restore** on any other browser/account to import everything into IndexedDB.
+2. **Your App Data (Recipes, Beans & History)**: Click **Backup** in the top navigation bar to download `pourssistant-backup-YYYY-MM-DD.json`, then click **Restore** on any other browser/account to import everything into IndexedDB.

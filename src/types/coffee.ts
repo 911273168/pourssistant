@@ -2,6 +2,7 @@ export type BrewerType = 'v60' | 'hario-switch';
 export type PhaseType = 'pour' | 'steep' | 'drawdown';
 export type SwitchState = 'open' | 'closed';
 export type BrewStyle = 'hot' | 'iced';
+export type GrinderType = 'comandante-c40' | 'baratza-encore';
 
 export type BeanProcess =
   | 'Washed'
@@ -83,11 +84,14 @@ export interface Recipe {
   /** Base total water target in grams. */
   waterG: number;
   tempC: number;
-  /** Standard Comandante C40 clicks from zero (Red Clix = 2x). */
+  /** Standard Comandante C40 clicks from zero. */
   c40Clicks?: number;
+  /** Baratza Encore setting (1-40). */
+  encoreSetting?: number;
   grindNote: string;
   description: string;
   isPreset?: boolean;
+  isFavorite?: boolean;
   steps: RecipeStep[];
   createdAt: number;
   updatedAt: number;
@@ -114,9 +118,19 @@ export interface ScaledRecipe extends Recipe {
   iceG: number;
   /** Hot water poured through the dripper (equals waterG). */
   hotWaterG: number;
-  /** C40 click offset applied from dose scaling and iced adjustment. */
+  /** Click/step offset applied from dose scaling and iced adjustment. */
   c40AdjustmentDelta: number;
   recommendedC40Clicks?: number;
+  recommendedEncoreSetting?: number;
+}
+
+export interface FunkyAdjustmentResult {
+  source: 'gemini' | 'local';
+  beanSummary: string;
+  adjustedRecipe: Recipe;
+  changesSummary: string[];
+  rationale: string;
+  errorNote?: string;
 }
 
 export type PolarityMode = 'auto' | 'light-on-dark' | 'dark-on-light';
@@ -217,7 +231,9 @@ export interface BrewRecord {
   targetWaterG: number;
   actualWaterG: number;
   tempC: number;
+  grinderType?: GrinderType;
   c40Clicks?: number;
+  encoreSetting?: number;
   grindNote: string;
   durationSec: number;
   startedAt: number;

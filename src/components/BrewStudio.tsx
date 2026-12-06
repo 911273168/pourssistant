@@ -13,9 +13,11 @@ import {
   Save,
   Scale,
   ShieldAlert,
+  SlidersHorizontal,
   Snowflake,
   Sparkles,
   Square,
+  Star,
   Thermometer,
   Volume2,
   VolumeX,
@@ -34,7 +36,8 @@ import {
   formatSeconds,
   getExpectedWeightAtTime,
 } from '../engine/pacing';
-import { formatC40Clicks, formatRatio, scaleRecipe } from '../engine/scaling';
+import { adjustRecipeForBeanWithLlm } from '../engine/recipeAdjuster';
+import { formatGrinderSetting, formatRatio, scaleRecipe } from '../engine/scaling';
 import { WeightSignalFilter } from '../engine/weightFilter';
 import {
   BrewerType,
@@ -46,6 +49,8 @@ import {
   DailyFlavorGoal,
   DailyRecommendation,
   FilteredWeightState,
+  FunkyAdjustmentResult,
+  GrinderType,
   PourFeelTag,
   Recipe,
   ScaleOcrResult,
@@ -87,7 +92,7 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
     [beans, selectedBeanId]
   );
 
-  // Daily AI Matchmaker state
+  // Daily AI Matchmaker ("What's today's vibes?") state
   const [showMatchmaker, setShowMatchmaker] = useState<boolean>(false);
   const [flavorGoal, setFlavorGoal] = useState<DailyFlavorGoal>('bright_floral');
   const [tempPref, setTempPref] = useState<'any' | 'hot' | 'iced'>('any');
@@ -98,15 +103,30 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
   const [recLoading, setRecLoading] = useState<boolean>(false);
   const [deductBeanOnSave, setDeductBeanOnSave] = useState<boolean>(true);
 
+  // "Feeling funky?" recipe preset adjuster state
+  const [showFunky, setShowFunky] = useState<boolean>(false);
+  const [funkyCustomBean, setFunkyCustomBean] = useState<string>('');
+  const [funkyTwist, setFunkyTwist] = useState<string>('');
+  const [funkyResult, setFunkyResult] = useState<FunkyAdjustmentResult | null>(null);
+  const [funkyLoading, setFunkyLoading] = useState<boolean>(false);
+  const [funkySaveName, setFunkySaveName] = useState<string>('');
+
   const [targetDoseInput, setTargetDoseInput] = useState<string>(
     () => String(baseRecipe?.doseG ?? 15)
   );
   const [brewStyle, setBrewStyle] = useState<BrewStyle>('hot');
   const [icePercent, setIcePercent] = useState<number>(40);
+  const [grinderType, setGrinderType] = useState<GrinderType>(() => {
+    if (typeof window === 'undefined') return 'comandante-c40';
+    const saved = window.localStorage.getItem('pourssistant_grinder');
+    return saved === 'baratza-encore' ? 'baratza-encore' : 'comandante-c40';
+  });
   const [c40Clicks, setC40Clicks] = useState<number>(
     () => baseRecipe?.c40Clicks ?? 22
   );
-  const [redClix, setRedClix] = useState<boolean>(false);
+  const [encoreSetting, setEncoreSetting] = useState<number>(
+    () => baseRecipe?.encoreSetting ?? 16
+  );
   const [grindInput, setGrindInput] = useState<string>(
     () => baseRecipe?.grindNote ?? ''
   );
@@ -143,15 +163,20 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
     [baseRecipe, parsedDose, scalePourDurations, brewStyle, icePercent]
   );
 
-  // Automatically apply scaled C40 clicks when recipe, bean dose, or hot/iced changes
+  // Automatically apply scaled grinder settings when recipe, bean dose, or hot/iced changes
   useEffect(() => {
     if (typeof scaledRecipe.recommendedC40Clicks === 'number') {
       setC40Clicks(scaledRecipe.recommendedC40Clicks);
     }
+    if (typeof scaledRecipe.recommendedEncoreSetting === 'number') {
+      setEncoreSetting(scaledRecipe.recommendedEncoreSetting);
+    }
   }, [
     baseRecipe?.id,
     baseRecipe?.c40Clicks,
+    baseRecipe?.encoreSetting,
     scaledRecipe.recommendedC40Clicks,
+    scaledRecipe.recommendedEncoreSetting,
   ]);
 
   // Brew session state
@@ -186,6 +211,7 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
   const [notes, setNotes] = useState('');
   const [nextTimeChanges, setNextTimeChanges] = useState('');
   const [nextC40Clicks, setNextC40Clicks] = useState<number>(22);
+  const [nextEncoreSetting, setNextEncoreSetting] = useState<number>(16);
   const [nextGrindSetting, setNextGrindSetting] = useState('');
   const [saveGrindToRecipe, setSaveGrindToRecipe] = useState(false);
   const [llmReview, setLlmReview] = useState<BrewLlmReview | null>(null);
@@ -254,6 +280,20 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
   // Brew timer loop (10Hz) + sample recording (2Hz)
   useEffect(() => {
     if (!isRunning) return;
+
+    let wakeLock: { release: () => Promise<void> } | null = null;
+    const navWithWakeLock = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+    };
+    if (navWithWakeLock.wakeLock) {
+      void navWithWakeLock.wakeLock
+        .request('screen')
+        .then((wl) => {
+          wakeLock = wl;
+        })
+        .catch(() => {});
+    }
+
     const id = window.setInterval(() => {
       if (startEpochRef.current === null) return;
       const nowSec = (performance.now() - startEpochRef.current) / 1000;
@@ -281,7 +321,12 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
         ]);
       }
     }, 100);
-    return () => window.clearInterval(id);
+    return () => {
+      window.clearInterval(id);
+      if (wakeLock) {
+        void wakeLock.release().catch(() => {});
+      }
+    };
   }, [isRunning, scaledRecipe]);
 
   const pace = useMemo(
@@ -410,7 +455,9 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
       targetWaterG: scaledRecipe.waterG,
       actualWaterG: weightState.filteredWeightG,
       tempC: scaledRecipe.tempC,
+      grinderType,
       c40Clicks,
+      encoreSetting,
       grindNote: activeGrind,
       durationSec: Math.round(elapsedSec),
       startedAt: Date.now(),
@@ -427,6 +474,7 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
     setNotes('');
     setNextTimeChanges('');
     setNextC40Clicks(c40Clicks);
+    setNextEncoreSetting(encoreSetting);
     setNextGrindSetting(activeGrind);
     setSaveGrindToRecipe(false);
     setDeductBeanOnSave(Boolean(selectedBean));
@@ -482,10 +530,17 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
     if (saveGrindToRecipe && baseRecipe) {
       await onUpdateRecipe({
         ...baseRecipe,
-        c40Clicks: nextC40Clicks,
+        c40Clicks:
+          grinderType === 'comandante-c40' ? nextC40Clicks : baseRecipe.c40Clicks,
+        encoreSetting:
+          grinderType === 'baratza-encore'
+            ? nextEncoreSetting
+            : baseRecipe.encoreSetting,
         grindNote:
           nextGrindSetting.trim() ||
-          `Comandante C40 ${nextC40Clicks} clicks`,
+          `${grinderType === 'baratza-encore' ? 'Encore' : 'C40'} ${
+            grinderType === 'baratza-encore' ? nextEncoreSetting : nextC40Clicks
+          }`,
         updatedAt: Date.now(),
       });
     }
@@ -497,6 +552,37 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
     );
   };
 
+  const handleGetFunkyAdjustment = async () => {
+    if (!baseRecipe) return;
+    setFunkyLoading(true);
+    const res = await adjustRecipeForBeanWithLlm({
+      baseRecipe,
+      bean: selectedBean,
+      customBeanText: funkyCustomBean,
+      twistGoal: funkyTwist,
+      grinder: grinderType,
+    });
+    setFunkyResult(res);
+    setFunkySaveName(res.adjustedRecipe.name);
+    setFunkyLoading(false);
+  };
+
+  const handleSaveAndLoadFunky = async () => {
+    if (!funkyResult) return;
+    const saved: Recipe = {
+      ...funkyResult.adjustedRecipe,
+      id: `recipe-funky-${Date.now()}`,
+      name: funkySaveName.trim() || funkyResult.adjustedRecipe.name,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await onUpdateRecipe(saved);
+    onSelectRecipe(saved.id);
+    setShowFunky(false);
+    setFunkyResult(null);
+    setSaveBanner(`Saved & loaded "${saved.name}"!`);
+  };
+
   const showSpikeBadge = Date.now() < spikeNoticeUntil || weightState.rejectedSpike;
 
   if (!baseRecipe) {
@@ -504,15 +590,57 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
   }
 
   const paceClass = `pace-banner pace-${pace.directive}`;
+  const isEncore = grinderType === 'baratza-encore';
+  const activeGrindVal = isEncore ? encoreSetting : c40Clicks;
+  const baseGrindVal = isEncore
+    ? baseRecipe.encoreSetting
+    : baseRecipe.c40Clicks;
+  const minGrind = isEncore ? 1 : 8;
+  const maxGrind = isEncore ? 40 : 45;
+  const stepActiveGrind = (delta: number) => {
+    if (isEncore) {
+      setEncoreSetting((v) => Math.min(40, Math.max(1, v + delta)));
+    } else {
+      setC40Clicks((v) => Math.min(45, Math.max(8, v + delta)));
+    }
+  };
+  const nextActiveGrindVal = isEncore ? nextEncoreSetting : nextC40Clicks;
+  const stepNextGrind = (delta: number) => {
+    if (isEncore) {
+      setNextEncoreSetting((v) => Math.min(40, Math.max(1, v + delta)));
+    } else {
+      setNextC40Clicks((v) => Math.min(45, Math.max(8, v + delta)));
+    }
+  };
 
   return (
     <div className="studio-root">
-      {/* Daily AI Bean & Recipe Matchmaker Bar */}
+      {/* Top AI Bars: "What's today's vibes?" & "Feeling funky?" */}
       <section className="panel matchmaker-bar">
         <div className="matchmaker-top">
-          <div className="panel-title">
-            <Wand2 size={16} />
-            <span>What&apos;s today&apos;s vibes?</span>
+          <div className="ai-bar-titles">
+            <button
+              type="button"
+              className={`ai-pill-btn ${showMatchmaker ? 'active' : ''}`}
+              disabled={isRunning}
+              onClick={() => {
+                setShowMatchmaker((v) => !v);
+                setShowFunky(false);
+              }}
+            >
+              <Wand2 size={15} /> What&apos;s today&apos;s vibes?
+            </button>
+            <button
+              type="button"
+              className={`ai-pill-btn funky ${showFunky ? 'active' : ''}`}
+              disabled={isRunning}
+              onClick={() => {
+                setShowFunky((v) => !v);
+                setShowMatchmaker(false);
+              }}
+            >
+              <SlidersHorizontal size={15} /> Feeling funky? <span className="micro-hint">Adjust recipe for bean</span>
+            </button>
           </div>
           <div className="audio-buttons">
             <button
@@ -522,14 +650,6 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
               title="Optional Gemini API key for live LLM recommendations"
             >
               <KeyRound size={14} /> Gemini Key
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={isRunning}
-              onClick={() => setShowMatchmaker((v) => !v)}
-            >
-              {showMatchmaker ? 'Hide Advisor' : 'Pick Bean & Recipe for Today'}
             </button>
           </div>
         </div>
@@ -665,14 +785,130 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
             )}
           </div>
         )}
+
+        {showFunky && (
+          <div className="matchmaker-body">
+            <div className="matchmaker-controls">
+              <div className="form-group">
+                <label>Base Recipe to Adjust</label>
+                <select
+                  value={baseRecipe.id}
+                  onChange={(e) => onSelectRecipe(e.target.value)}
+                >
+                  {recipes.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name} ({formatRatio(r.doseG, r.waterG)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label>Specific Bean Type (or uses selected bag)</label>
+                <input
+                  type="text"
+                  value={funkyCustomBean}
+                  placeholder={
+                    selectedBean
+                      ? `${selectedBean.name} (${selectedBean.process}, ${selectedBean.roastLevel})`
+                      : 'e.g. Anaerobic Natural Gesha, Dark Sumatra, Decaf...'
+                  }
+                  onChange={(e) => setFunkyCustomBean(e.target.value)}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Desired Twist (Optional)</label>
+                <input
+                  type="text"
+                  value={funkyTwist}
+                  placeholder="e.g. sweeter syrupy body, tame astringency, floral clarity"
+                  onChange={(e) => setFunkyTwist(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="matchmaker-actions-row">
+              <span className="micro-hint">
+                Adjusts temperature, ratio, and {isEncore ? 'Baratza Encore' : 'Comandante C40'} grind for your bean.
+              </span>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={funkyLoading}
+                onClick={() => void handleGetFunkyAdjustment()}
+              >
+                <Sparkles size={14} />{' '}
+                {funkyLoading ? 'Adjusting...' : 'Adjust Preset with AI'}
+              </button>
+            </div>
+
+            {funkyResult && (
+              <div className="daily-rec-card">
+                <div className="daily-rec-main">
+                  <div className="review-panel-top">
+                    <strong>{funkyResult.beanSummary}</strong>
+                    <span className="badge-soft">
+                      {funkyResult.source === 'gemini'
+                        ? 'Gemini 2.5 Flash'
+                        : 'Local Bean Adjuster'}
+                    </span>
+                  </div>
+                  {funkyResult.errorNote && (
+                    <div className="micro-hint">{funkyResult.errorNote}</div>
+                  )}
+                  <p className="review-summary">{funkyResult.rationale}</p>
+                  <ul className="funky-changes-list">
+                    {funkyResult.changesSummary.map((c, idx) => (
+                      <li key={`fc-${idx}`}>{c}</li>
+                    ))}
+                  </ul>
+                  <div className="funky-save-row">
+                    <input
+                      type="text"
+                      value={funkySaveName}
+                      onChange={(e) => setFunkySaveName(e.target.value)}
+                      placeholder="New recipe name"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => void handleSaveAndLoadFunky()}
+                    >
+                      <Save size={14} /> Save As &amp; Load
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Top Recipe, Bean & Dose Scaling Strip */}
       <section className="panel setup-bar">
         <div className="setup-field recipe-picker">
-          <label className="micro-label">
-            <Coffee size={13} /> Recipe &amp; Bean Bag
-          </label>
+          <div className="label-action-row">
+            <label className="micro-label">
+              <Coffee size={13} /> Recipe &amp; Bean Bag
+            </label>
+            <button
+              type="button"
+              className={`fav-inline-btn ${baseRecipe.isFavorite ? 'on' : ''}`}
+              disabled={isRunning}
+              title={baseRecipe.isFavorite ? 'Unfavorite recipe' : 'Favorite recipe'}
+              onClick={() =>
+                void onUpdateRecipe({
+                  ...baseRecipe,
+                  isFavorite: !baseRecipe.isFavorite,
+                  updatedAt: Date.now(),
+                })
+              }
+            >
+              <Star size={13} fill={baseRecipe.isFavorite ? 'currentColor' : 'none'} />
+              <span>{baseRecipe.isFavorite ? 'Favorited' : 'Favorite'}</span>
+            </button>
+          </div>
           <select
             value={baseRecipe.id}
             onChange={(e) => onSelectRecipe(e.target.value)}
@@ -680,7 +916,7 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
           >
             {recipes.map((r) => (
               <option key={r.id} value={r.id}>
-                [{r.brewer === 'hario-switch' ? 'Switch' : 'V60'}] {r.name} ({r.doseG}g → {r.waterG}g)
+                {r.isFavorite ? '★ ' : ''}[{r.brewer === 'hario-switch' ? 'Switch' : 'V60'}] {r.name} ({r.doseG}g : {r.waterG}g · {formatRatio(r.doseG, r.waterG)})
               </option>
             ))}
           </select>
@@ -792,61 +1028,71 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
 
         <div className="setup-field grind-field">
           <div className="label-action-row">
-            <label className="micro-label">Comandante C40 Grind</label>
-            <label className="checkbox-inline micro-check">
-              <input
-                type="checkbox"
-                checked={redClix}
-                onChange={(e) => setRedClix(e.target.checked)}
-              />
-              <span>Red Clix (2×)</span>
-            </label>
+            <label className="micro-label">Grinder</label>
+            <select
+              className="compact-select"
+              value={grinderType}
+              disabled={isRunning}
+              onChange={(e) => {
+                const next = e.target.value as GrinderType;
+                setGrinderType(next);
+                if (typeof window !== 'undefined') {
+                  window.localStorage.setItem('pourssistant_grinder', next);
+                }
+              }}
+            >
+              <option value="comandante-c40">Comandante C40</option>
+              <option value="baratza-encore">Baratza Encore</option>
+            </select>
           </div>
           <div className="c40-row">
             <div className="c40-stepper">
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                disabled={isRunning}
-                onClick={() => setC40Clicks((c) => Math.max(8, c - 1))}
-                title="1 click finer"
+                disabled={isRunning || activeGrindVal <= minGrind}
+                onClick={() => stepActiveGrind(-1)}
+                title="1 step finer"
               >
                 −
               </button>
               <span className="c40-readout">
-                <strong>{formatC40Clicks(c40Clicks, redClix)}</strong>
+                <strong>{formatGrinderSetting(grinderType, activeGrindVal)}</strong>
               </span>
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                disabled={isRunning}
-                onClick={() => setC40Clicks((c) => Math.min(45, c + 1))}
-                title="1 click coarser"
+                disabled={isRunning || activeGrindVal >= maxGrind}
+                onClick={() => stepActiveGrind(1)}
+                title="1 step coarser"
               >
                 +
               </button>
             </div>
             {scaledRecipe.c40AdjustmentDelta !== 0 && (
-              <span className="c40-delta-badge" title="Auto-adjusted from recipe base clicks">
+              <span className="c40-delta-badge" title="Auto-adjusted from recipe base">
                 {scaledRecipe.c40AdjustmentDelta > 0
                   ? `+${scaledRecipe.c40AdjustmentDelta}`
                   : scaledRecipe.c40AdjustmentDelta}{' '}
                 scaled
               </span>
             )}
-            {c40Clicks !== baseRecipe.c40Clicks && (
+            {activeGrindVal !== baseGrindVal && (
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
                 disabled={isRunning}
-                title="Save current clicks as recipe base"
+                title="Save current grind setting as recipe base"
                 onClick={() =>
                   void onUpdateRecipe({
                     ...baseRecipe,
-                    c40Clicks,
+                    c40Clicks: isEncore ? baseRecipe.c40Clicks : c40Clicks,
+                    encoreSetting: isEncore
+                      ? encoreSetting
+                      : baseRecipe.encoreSetting,
                     grindNote:
                       grindInput.trim() ||
-                      `Comandante C40 ${c40Clicks} clicks`,
+                      `${isEncore ? 'Encore' : 'C40'} ${activeGrindVal}`,
                     updatedAt: Date.now(),
                   })
                 }
@@ -1063,9 +1309,10 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
           <div className="panel timeline-panel">
             <div className="panel-header">
               <span className="panel-title">
-                Recipe Phases ({scaledRecipe.doseG}g → {scaledRecipe.waterG}g
+                Recipe Phases ({scaledRecipe.doseG}g : {scaledRecipe.waterG}g ·{' '}
+                {formatRatio(scaledRecipe.doseG, scaledRecipe.waterG)}
                 {scaledRecipe.brewStyle === 'iced'
-                  ? ` hot + ${scaledRecipe.iceG}g ice`
+                  ? ` + ${scaledRecipe.iceG}g ice`
                   : ''}
                 )
               </span>
@@ -1078,6 +1325,14 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
               )}
             </div>
             <div className="steps-list">
+              {scaledRecipe.brewer === 'hario-switch' && (
+                <div className="step-row-header has-switch">
+                  <span>Time</span>
+                  <span>Switch</span>
+                  <span>Phase</span>
+                  <span style={{ textAlign: 'right' }}>Target</span>
+                </div>
+              )}
               {scaledRecipe.steps.map((step, idx) => {
                 const isActive = isRunning && idx === pace.stepIndex;
                 const isDone =
@@ -1089,16 +1344,24 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                     : scaledRecipe.tempC;
                 const tempChanged =
                   stepTemp !== scaledRecipe.tempC || (idx > 0 && stepTemp !== prevTemp);
+                const isSwitch = scaledRecipe.brewer === 'hario-switch';
                 return (
                   <div
                     key={step.id}
-                    className={`step-row ${isActive ? 'active' : ''} ${
-                      isDone ? 'done' : ''
-                    }`}
+                    className={`step-row ${isSwitch ? 'has-switch' : ''} ${
+                      isActive ? 'active' : ''
+                    } ${isDone ? 'done' : ''}`}
                   >
                     <div className="step-time">
                       {formatSeconds(step.startSec)}–{formatSeconds(step.endSec)}
                     </div>
+                    {isSwitch && (
+                      <div className="step-valve-col">
+                        <span className={`valve-col-badge ${step.switchState}`}>
+                          {step.switchState.toUpperCase()}
+                        </span>
+                      </div>
+                    )}
                     <div className="step-info">
                       <div className="step-name">
                         <span>{step.label}</span>
@@ -1108,11 +1371,6 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                         <span className={`temp-pill ${tempChanged ? 'changed' : ''}`}>
                           {stepTemp}°C
                         </span>
-                        {scaledRecipe.brewer === 'hario-switch' && (
-                          <span className={`valve-pill ${step.switchState}`}>
-                            Switch {step.switchState}
-                          </span>
-                        )}
                       </div>
                       {step.note && <div className="step-note">{step.note}</div>}
                     </div>
@@ -1361,29 +1619,27 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                       checked={saveGrindToRecipe}
                       onChange={(e) => setSaveGrindToRecipe(e.target.checked)}
                     />
-                    <span>Update recipe Comandante C40 clicks for next time:</span>
+                    <span>
+                      Update recipe {isEncore ? 'Baratza Encore' : 'Comandante C40'} setting for next time:
+                    </span>
                   </label>
                   <div className="c40-stepper">
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
-                      disabled={!saveGrindToRecipe}
-                      onClick={() =>
-                        setNextC40Clicks((c) => Math.max(8, c - 1))
-                      }
+                      disabled={!saveGrindToRecipe || nextActiveGrindVal <= minGrind}
+                      onClick={() => stepNextGrind(-1)}
                     >
                       −1 Finer
                     </button>
                     <span className="c40-readout">
-                      <strong>{formatC40Clicks(nextC40Clicks, redClix)}</strong>
+                      <strong>{formatGrinderSetting(grinderType, nextActiveGrindVal)}</strong>
                     </span>
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
-                      disabled={!saveGrindToRecipe}
-                      onClick={() =>
-                        setNextC40Clicks((c) => Math.min(45, c + 1))
-                      }
+                      disabled={!saveGrindToRecipe || nextActiveGrindVal >= maxGrind}
+                      onClick={() => stepNextGrind(1)}
                     >
                       +1 Coarser
                     </button>
