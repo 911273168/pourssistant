@@ -1,0 +1,25 @@
+{
+  "name": "Pourssistant — Filter Coffee Coach",
+  "short_name": "Pourssistant",
+  "description": "Real-time scale vision, V60 & Hario Switch pour coaching, Comandante C40 scaling, and bean cellar tracker.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0c0f14",
+  "theme_color": "#0c0f14",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
