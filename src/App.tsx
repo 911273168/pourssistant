@@ -1,39 +1,88 @@
 import React, { useEffect, useState } from 'react';
-import { Bean, BookOpen, CheckCircle2, Coffee, Download, History, Upload } from 'lucide-react';
+import {
+  Bean,
+  BookOpen,
+  CheckCircle2,
+  Coffee,
+  Download,
+  History,
+  KeyRound,
+  Settings2,
+  Upload,
+} from 'lucide-react';
 import { BeanCellar } from './components/BeanCellar';
 import { BrewStudio } from './components/BrewStudio';
+import { GearAndProfiles } from './components/GearAndProfiles';
 import { HistoryView } from './components/HistoryView';
 import { RecipeManager } from './components/RecipeManager';
-import { PRESET_BEANS, PRESET_RECIPES } from './data/presets';
+import { SettingsModal } from './components/SettingsModal';
+import {
+  PRESET_BEANS,
+  PRESET_GEAR,
+  PRESET_PROFILES,
+  PRESET_RECIPES,
+} from './data/presets';
 import {
   createBackupPayload,
   deleteBean,
   deleteBrew,
+  deleteGearItem,
+  deleteProfile,
   deleteRecipe,
   downloadTextFile,
   ensureSeedBeans,
+  ensureSeedGear,
+  ensureSeedProfiles,
   ensureSeedRecipes,
   getAllBrews,
+  getAppSettings,
   parseBackupPayload,
   restoreFullBackup,
+  saveAppSettings,
   saveBean,
   saveBrew,
+  saveGearItem,
+  saveProfile,
   saveRecipe,
 } from './storage/db';
-import { BrewRecord, CoffeeBean, Recipe } from './types/coffee';
+import {
+  AppSettings,
+  BrewRecord,
+  CoffeeBean,
+  DrinkerProfile,
+  GearItem,
+  Recipe,
+} from './types/coffee';
 
-type Tab = 'studio' | 'beans' | 'recipes' | 'history';
+type Tab = 'studio' | 'beans' | 'recipes' | 'gear' | 'history';
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<Tab>('studio');
   const [recipes, setRecipes] = useState<Recipe[]>(PRESET_RECIPES);
   const [beans, setBeans] = useState<CoffeeBean[]>(PRESET_BEANS);
   const [brews, setBrews] = useState<BrewRecord[]>([]);
+  const [gear, setGear] = useState<GearItem[]>(PRESET_GEAR);
+  const [profiles, setProfiles] = useState<DrinkerProfile[]>(PRESET_PROFILES);
+  const [settings, setSettings] = useState<AppSettings>(() => getAppSettings());
+  const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
+
   const [selectedRecipeId, setSelectedRecipeId] = useState<string>(
     PRESET_RECIPES[0].id
   );
   const [selectedBeanId, setSelectedBeanId] = useState<string>(
     PRESET_BEANS[0].id
+  );
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(
+    PRESET_PROFILES[0].id
+  );
+  const [selectedGrinderId, setSelectedGrinderId] = useState<string>(
+    () => PRESET_GEAR.find((g) => g.category === 'grinder')?.id ?? ''
+  );
+  const [selectedBrewerId, setSelectedBrewerId] = useState<string>(
+    () => PRESET_GEAR.find((g) => g.category === 'brewer')?.id ?? ''
+  );
+  const [selectedFilterId, setSelectedFilterId] = useState<string>(
+    () => PRESET_GEAR.find((g) => g.category === 'filter')?.id ?? ''
   );
   const [backupNotice, setBackupNotice] = useState<string>('');
   const [backupError, setBackupError] = useState<string>('');
@@ -41,10 +90,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     void (async () => {
       try {
-        const [loadedRecipes, loadedBeans, loadedBrews] = await Promise.all([
+        const [
+          loadedRecipes,
+          loadedBeans,
+          loadedBrews,
+          loadedGear,
+          loadedProfiles,
+        ] = await Promise.all([
           ensureSeedRecipes(),
           ensureSeedBeans(),
           getAllBrews(),
+          ensureSeedGear(),
+          ensureSeedProfiles(),
         ]);
         if (loadedRecipes.length > 0) {
           setRecipes(loadedRecipes);
@@ -58,6 +115,27 @@ export const App: React.FC = () => {
           setSelectedBeanId('');
         }
         setBrews(loadedBrews);
+        if (loadedGear.length > 0) {
+          setGear(loadedGear);
+          setSelectedGrinderId(
+            (loadedGear.find((g) => g.category === 'grinder' && g.isDefault) ??
+              loadedGear.find((g) => g.category === 'grinder'))?.id ?? ''
+          );
+          setSelectedBrewerId(
+            (loadedGear.find((g) => g.category === 'brewer' && g.isDefault) ??
+              loadedGear.find((g) => g.category === 'brewer'))?.id ?? ''
+          );
+          setSelectedFilterId(
+            (loadedGear.find((g) => g.category === 'filter' && g.isDefault) ??
+              loadedGear.find((g) => g.category === 'filter'))?.id ?? ''
+          );
+        }
+        if (loadedProfiles.length > 0) {
+          setProfiles(loadedProfiles);
+          setSelectedProfileId(
+            (loadedProfiles.find((p) => p.isDefault) ?? loadedProfiles[0]).id
+          );
+        }
       } catch (err) {
         console.error('IndexedDB init failed, using in-memory defaults:', err);
       }
@@ -144,9 +222,71 @@ export const App: React.FC = () => {
     setBrews((prev) => prev.filter((b) => b.id !== id));
   };
 
+  const handleSaveGear = async (item: GearItem) => {
+    await saveGearItem(item);
+    setGear((prev) => {
+      const exists = prev.some((g) => g.id === item.id);
+      return exists
+        ? prev.map((g) => (g.id === item.id ? item : g))
+        : [item, ...prev];
+    });
+  };
+
+  const handleDeleteGear = async (id: string) => {
+    await deleteGearItem(id);
+    setGear((prev) => {
+      const next = prev.filter((g) => g.id !== id);
+      if (selectedGrinderId === id) {
+        setSelectedGrinderId(
+          next.find((g) => g.category === 'grinder')?.id ?? ''
+        );
+      }
+      if (selectedBrewerId === id) {
+        setSelectedBrewerId(
+          next.find((g) => g.category === 'brewer')?.id ?? ''
+        );
+      }
+      if (selectedFilterId === id) {
+        setSelectedFilterId(
+          next.find((g) => g.category === 'filter')?.id ?? ''
+        );
+      }
+      return next;
+    });
+  };
+
+  const handleSaveProfile = async (profile: DrinkerProfile) => {
+    await saveProfile(profile);
+    setProfiles((prev) => {
+      const exists = prev.some((p) => p.id === profile.id);
+      return exists
+        ? prev.map((p) => (p.id === profile.id ? profile : p))
+        : [profile, ...prev];
+    });
+    if (!selectedProfileId) {
+      setSelectedProfileId(profile.id);
+    }
+  };
+
+  const handleDeleteProfile = async (id: string) => {
+    await deleteProfile(id);
+    setProfiles((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      if (selectedProfileId === id && next[0]) {
+        setSelectedProfileId(next[0].id);
+      }
+      return next;
+    });
+  };
+
+  const handleSaveSettings = (next: AppSettings) => {
+    saveAppSettings(next);
+    setSettings(next);
+  };
+
   const handleExportAllData = () => {
     setBackupError('');
-    const payload = createBackupPayload(recipes, beans, brews);
+    const payload = createBackupPayload(recipes, beans, brews, gear, profiles);
     const dateSlug = new Date().toISOString().slice(0, 10);
     downloadTextFile(
       `pourssistant-backup-${dateSlug}.json`,
@@ -154,7 +294,7 @@ export const App: React.FC = () => {
       'application/json'
     );
     setBackupNotice(
-      `Exported ${recipes.length} recipes, ${beans.length} bean bags, and ${brews.length} brews.`
+      `Exported ${recipes.length} recipes, ${beans.length} bags, ${gear.length} gear, ${profiles.length} profiles, ${brews.length} brews.`
     );
     window.setTimeout(() => setBackupNotice(''), 4000);
   };
@@ -185,8 +325,10 @@ export const App: React.FC = () => {
         setSelectedBeanId(restored.beans[0].id);
       }
       setBrews(restored.brews);
+      setGear(restored.gear);
+      setProfiles(restored.profiles);
       setBackupNotice(
-        `Restored backup (${backup.recipes.length} recipes, ${backup.beans.length} beans, ${backup.brews.length} brews).`
+        `Restored backup (${backup.recipes.length} recipes, ${backup.beans.length} beans, ${backup.gear?.length ?? 0} gear, ${backup.profiles?.length ?? 0} profiles, ${backup.brews.length} brews).`
       );
       window.setTimeout(() => setBackupNotice(''), 4500);
     } catch (err) {
@@ -233,6 +375,13 @@ export const App: React.FC = () => {
           </button>
           <button
             type="button"
+            className={activeTab === 'gear' ? 'active' : ''}
+            onClick={() => setActiveTab('gear')}
+          >
+            <Settings2 size={16} /> Gear &amp; Profiles
+          </button>
+          <button
+            type="button"
             className={activeTab === 'history' ? 'active' : ''}
             onClick={() => setActiveTab('history')}
           >
@@ -241,6 +390,14 @@ export const App: React.FC = () => {
         </nav>
 
         <div className="backup-actions">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setShowSettingsModal(true)}
+            title="Configure BYOK Gemini API key, model IDs, and connection test"
+          >
+            <KeyRound size={14} /> Settings
+          </button>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -281,18 +438,31 @@ export const App: React.FC = () => {
           <BrewStudio
             recipes={recipes}
             beans={beans}
+            gear={gear}
+            profiles={profiles}
+            brews={brews}
             selectedRecipeId={selectedRecipeId}
             selectedBeanId={selectedBeanId}
+            selectedProfileId={selectedProfileId}
+            selectedGrinderId={selectedGrinderId}
+            selectedBrewerId={selectedBrewerId}
+            selectedFilterId={selectedFilterId}
             onSelectRecipe={setSelectedRecipeId}
             onSelectBean={setSelectedBeanId}
+            onSelectProfile={setSelectedProfileId}
+            onSelectGrinderId={setSelectedGrinderId}
+            onSelectBrewerId={setSelectedBrewerId}
+            onSelectFilterId={setSelectedFilterId}
             onSaveBrew={handleSaveBrew}
             onUpdateRecipe={handleSaveRecipe}
             onDeductBeanMass={handleDeductBeanMass}
+            onOpenSettings={() => setShowSettingsModal(true)}
           />
         )}
         {activeTab === 'beans' && (
           <BeanCellar
             beans={beans}
+            brews={brews}
             onSaveBean={handleSaveBean}
             onDeleteBean={handleDeleteBean}
             onBrewBean={(beanId) => {
@@ -312,6 +482,16 @@ export const App: React.FC = () => {
             }}
           />
         )}
+        {activeTab === 'gear' && (
+          <GearAndProfiles
+            gear={gear}
+            profiles={profiles}
+            onSaveGear={handleSaveGear}
+            onDeleteGear={handleDeleteGear}
+            onSaveProfile={handleSaveProfile}
+            onDeleteProfile={handleDeleteProfile}
+          />
+        )}
         {activeTab === 'history' && (
           <HistoryView
             brews={brews}
@@ -321,6 +501,14 @@ export const App: React.FC = () => {
           />
         )}
       </main>
+
+      {showSettingsModal && (
+        <SettingsModal
+          settings={settings}
+          onSaveSettings={handleSaveSettings}
+          onClose={() => setShowSettingsModal(false)}
+        />
+      )}
     </div>
   );
 };

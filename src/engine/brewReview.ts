@@ -6,9 +6,11 @@ import {
   ScaledRecipe,
   TasteTag,
 } from '../types/coffee';
+import { getAppSettings, saveAppSettings } from '../storage/db';
+import { callGeminiGenerateContent } from '../services/brewAiClient';
 import { formatSeconds } from './pacing';
 
-const GEMINI_KEY_STORAGE = 'pourcast_gemini_api_key';
+//const GEMINI_KEY_STORAGE = 'pourcast_gemini_api_key';
 
 export interface StepTelemetry {
   label: string;
@@ -31,18 +33,12 @@ export interface BrewTelemetry {
 }
 
 export function getSavedGeminiApiKey(): string {
-  if (typeof window === 'undefined') return '';
-  return window.localStorage.getItem(GEMINI_KEY_STORAGE) ?? '';
+  return getAppSettings().apiKey;
 }
 
 export function saveGeminiApiKey(key: string): void {
-  if (typeof window === 'undefined') return;
-  const trimmed = key.trim();
-  if (trimmed) {
-    window.localStorage.setItem(GEMINI_KEY_STORAGE, trimmed);
-  } else {
-    window.localStorage.removeItem(GEMINI_KEY_STORAGE);
-  }
+  const current = getAppSettings();
+  saveAppSettings({ ...current, apiKey: key });
 }
 
 export function computeBrewTelemetry(
@@ -317,8 +313,9 @@ export async function generateBrewReviewWithLlm(
   ctx: ReviewContext,
   apiKey?: string
 ): Promise<BrewLlmReview> {
-  const key = (apiKey ?? getSavedGeminiApiKey()).trim();
-  if (!key) {
+  const settings = getAppSettings();
+  const effectiveSettings = apiKey ? { ...settings, apiKey: apiKey.trim() } : settings;
+  if (effectiveSettings.authMode === 'byok' && !effectiveSettings.apiKey.trim()) {
     return generateLocalBrewReview(ctx);
   }
 
@@ -356,49 +353,14 @@ export async function generateBrewReviewWithLlm(
     'and suggestedGrindAdjustment (short string like "1-2 clicks finer" or "Keep current").';
 
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-        key
-      )}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: `${systemPrompt}\n\nBrew Data:\n${JSON.stringify(
-                    promptPayload,
-                    null,
-                    2
-                  )}`,
-                },
-              ],
-            },
-          ],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.4,
-          },
-        }),
-      }
-    );
-
-    if (!response.ok) {
-      throw new Error(`Gemini API HTTP ${response.status}`);
-    }
-
-    const data = (await response.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
-    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) {
-      throw new Error('Empty Gemini response');
-    }
+    const { text: rawText } = await callGeminiGenerateContent({
+      model: effectiveSettings.tuningModel || 'gemini-4-hydrogen',
+      systemInstruction: systemPrompt,
+      prompt: `Brew Data:\n${JSON.stringify(promptPayload, null, 2)}`,
+      responseMimeType: 'application/json',
+      temperature: 0.4,
+      settings: effectiveSettings,
+    });
 
     const parsed = JSON.parse(rawText) as Partial<BrewLlmReview>;
     return {

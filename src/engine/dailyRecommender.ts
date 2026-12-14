@@ -3,9 +3,11 @@ import {
   CoffeeBean,
   DailyPreference,
   DailyRecommendation,
+  DrinkerProfile,
   Recipe,
 } from '../types/coffee';
-import { getSavedGeminiApiKey } from './brewReview';
+import { callGeminiGenerateContent } from '../services/brewAiClient';
+import { getAppSettings } from '../storage/db';
 import { scaleRecipe } from './scaling';
 
 function pickDoseForBean(
@@ -35,13 +37,14 @@ export function recommendLocalBeanAndRecipe(
       : recipes.filter((r) => r.brewer === pref.brewerPref);
   const poolRecipes = candidateRecipes.length > 0 ? candidateRecipes : recipes;
 
+  const noteLower = pref.cravingNote.toLowerCase();
+
   const recommendedStyle: BrewStyle =
     pref.tempPref === 'iced' ||
-    (pref.tempPref === 'any' && pref.flavorGoal === 'refreshing_iced')
+    (pref.tempPref === 'any' &&
+      (pref.flavorGoal === 'refreshing_iced' || noteLower.includes('iced')))
       ? 'iced'
       : 'hot';
-
-  const noteLower = pref.cravingNote.toLowerCase();
 
   let bestScore = -Infinity;
   let bestBean = candidateBeans[0];
@@ -154,20 +157,31 @@ export async function recommendDailyBrewWithLlm(
   beans: CoffeeBean[],
   recipes: Recipe[],
   pref: DailyPreference,
-  apiKey?: string
+  apiKey?: string,
+  palateProfile?: DrinkerProfile | null
 ): Promise<DailyRecommendation> {
   const inStock = beans.filter((b) => b.remainingG >= 5);
   if (inStock.length === 0 || recipes.length === 0) {
     return recommendLocalBeanAndRecipe(beans, recipes, pref);
   }
 
-  const key = (apiKey ?? getSavedGeminiApiKey()).trim();
-  if (!key) {
+  const settings = getAppSettings();
+  const effectiveSettings = apiKey ? { ...settings, apiKey: apiKey.trim() } : settings;
+  if (effectiveSettings.authMode === 'byok' && !effectiveSettings.apiKey.trim()) {
     return recommendLocalBeanAndRecipe(beans, recipes, pref);
   }
 
   const payload = {
     todayPreference: pref,
+    drinkerPalateProfile: palateProfile
+      ? {
+          name: palateProfile.name,
+          targetBody: palateProfile.targetBody,
+          preferredNotes: palateProfile.preferredNotes,
+          dislikedNotes: palateProfile.dislikedNotes,
+          preferredStyle: palateProfile.preferredStyle,
+        }
+      : undefined,
     availableBeans: inStock.map((b) => ({
       id: b.id,
       name: b.name,
@@ -191,43 +205,21 @@ export async function recommendDailyBrewWithLlm(
 
   const prompt =
     'You are a specialty pour-over barista recommending today’s coffee bean and recipe (V60 or Hario Switch). ' +
-    'Pick ONE bean from availableBeans and ONE recipe from availableRecipes matching todayPreference. ' +
+    'Pick ONE bean from availableBeans and ONE recipe from availableRecipes matching todayPreference and drinkerPalateProfile (if provided). ' +
+    'If todayPreference.flavorGoal is "any", treat mood as open and lean on cravingNote, other preferences, and drinkerPalateProfile. ' +
     'If prioritizeLowBag is true or a bag has <=22g left and fits, suggest finishing it to avoid small leftovers. ' +
     'Return strict JSON with keys: beanId (string), recipeId (string), recommendedDoseG (number), ' +
     'recommendedStyle ("hot" | "iced"), rationale (string, 1-2 sentences), brewTip (string, 1 practical tip).';
 
   try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-        key
-      )}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: `${prompt}\n\nData:\n${JSON.stringify(payload)}` }],
-            },
-          ],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.35,
-          },
-        }),
-      }
-    );
-
-    if (!res.ok) {
-      throw new Error(`Gemini API HTTP ${res.status}`);
-    }
-
-    const json = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const raw = json.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!raw) throw new Error('Empty Gemini response');
+    const { text: raw } = await callGeminiGenerateContent({
+      model: effectiveSettings.tuningModel || 'gemini-4-hydrogen',
+      systemInstruction: prompt,
+      prompt: `Data:\n${JSON.stringify(payload)}`,
+      responseMimeType: 'application/json',
+      temperature: 0.35,
+      settings: effectiveSettings,
+    });
 
     const parsed = JSON.parse(raw) as Partial<DailyRecommendation>;
     const chosenBean =

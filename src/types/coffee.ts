@@ -3,6 +3,50 @@ export type PhaseType = 'pour' | 'steep' | 'drawdown';
 export type SwitchState = 'open' | 'closed';
 export type BrewStyle = 'hot' | 'iced';
 export type GrinderType = 'comandante-c40' | 'baratza-encore';
+export type StepRoundingMode = 'round' | 'floor' | 'ceil';
+
+export type GearCategory = 'grinder' | 'brewer' | 'filter';
+
+export interface GearItem {
+  id: string;
+  name: string;
+  category: GearCategory;
+  brand?: string;
+  /** For grinders: maps to built-in calibration family or custom. */
+  grinderFamily?: GrinderType | 'custom';
+  /** Click/step multiplier relative to standard scale (e.g. 2 for StarWave 2x resolution). */
+  clickMultiplier?: number;
+  /** Optional explicit step pitch in microns (overrides 30 / clickMultiplier). */
+  micronsPerStep?: number;
+  /** Optional zero-offset baseline in microns (default 0 for C40, 200 for Encore). */
+  baseMicrons?: number;
+  minSetting?: number;
+  maxSetting?: number;
+  /** For brewers: maps to V60 or Hario Switch mechanics. */
+  brewerType?: BrewerType;
+  /** For filter papers: flow-rate description (e.g., fast/abaca vs slower unbleached). */
+  flowRateNote?: string;
+  /** For filter papers: paper absorption & rinse notes. */
+  absorptionNote?: string;
+  notes?: string;
+  isDefault?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type BodyPreference = 'tea-like' | 'balanced' | 'syrupy';
+
+export interface DrinkerProfile {
+  id: string;
+  name: string;
+  targetBody: BodyPreference;
+  preferredNotes: string;
+  dislikedNotes: string;
+  preferredStyle: BrewStyle;
+  isDefault?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export type BeanProcess =
   | 'Washed'
@@ -17,21 +61,47 @@ export type BeanRoastLevel =
   | 'Medium'
   | 'Medium-Dark';
 
+export interface BeanLookupContext {
+  roasterGuide: string;
+  altitude: string;
+  restingWindowDays: string;
+  recommendedRestMinDays?: number;
+  recommendedRestMaxDays?: number;
+  communityNotes: string;
+  sources: Array<{ title: string; uri: string }>;
+  lookedUpAt: number;
+}
+
 export interface CoffeeBean {
   id: string;
   name: string;
   roaster: string;
   origin: string;
+  varietal?: string;
   process: BeanProcess;
   roastLevel: BeanRoastLevel;
+  /** ISO date YYYY-MM-DD for auto-calculating resting days off roast. */
+  roastDate?: string;
   tastingNotes: string;
   initialG: number;
   remainingG: number;
+  lookupContext?: BeanLookupContext;
   createdAt: number;
   updatedAt: number;
 }
 
+export type AuthMode = 'byok' | 'hosted';
+
+export interface AppSettings {
+  authMode: AuthMode;
+  apiKey: string;
+  lookupModel: string;
+  tuningModel: string;
+  hostedEndpoint?: string;
+}
+
 export type DailyFlavorGoal =
+  | 'any'
   | 'bright_floral'
   | 'sweet_balanced'
   | 'fruity_funky'
@@ -104,6 +174,8 @@ export interface ScalingOptions {
   brewStyle?: BrewStyle;
   /** Percentage of total liquid placed as ice in the server (default 40 when iced). */
   icePercent?: number;
+  grinder?: GearItem | null;
+  stepRounding?: StepRoundingMode; // 'round' (Nearest) | 'floor' (Finer) | 'ceil' (Coarser)
 }
 
 export interface ScaledRecipe extends Recipe {
@@ -206,6 +278,14 @@ export type PourFeelTag =
   | 'uneven_bed'
   | '';
 
+export interface SensoryScores {
+  acidity: number;
+  sweetness: number;
+  bitterness: number;
+  body: number;
+  clarity: number;
+}
+
 export interface BrewLlmReview {
   source: 'gemini' | 'local';
   summary: string;
@@ -217,6 +297,16 @@ export interface BrewLlmReview {
   generatedAt: number;
 }
 
+export interface SensoryTuneResult {
+  source: 'gemini' | 'local';
+  diagnosis: string;
+  leversChanged: string[];
+  grindLockedReason: string;
+  tunedRecipe: Recipe;
+  errorNote?: string;
+  generatedAt: number;
+}
+
 export interface BrewRecord {
   id: string;
   recipeId: string;
@@ -224,6 +314,11 @@ export interface BrewRecord {
   brewer: BrewerType;
   beanId?: string;
   beanName?: string;
+  profileId?: string;
+  profileName?: string;
+  /** Optional drinker nickname for quick grouping in History (e.g. "Guest"). */
+  drinkerNickname?: string;
+  gearIds?: string[];
   baseDoseG: number;
   actualDoseG: number;
   brewStyle?: BrewStyle;
@@ -236,12 +331,16 @@ export interface BrewRecord {
   encoreSetting?: number;
   grindNote: string;
   durationSec: number;
+  /** Elapsed seconds when water reached the top of the coffee bed. */
+  bedHitTimeSec?: number;
   startedAt: number;
   samples: BrewSample[];
   rating: number;
   tasteTag: TasteTag;
   pourFeel?: PourFeelTag;
+  sensory?: SensoryScores;
   notes: string;
   nextTimeChanges?: string;
   llmReview?: BrewLlmReview;
+  sensoryTune?: SensoryTuneResult;
 }

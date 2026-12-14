@@ -1,10 +1,12 @@
 import {
   CoffeeBean,
+  DrinkerProfile,
   FunkyAdjustmentResult,
   GrinderType,
   Recipe,
 } from '../types/coffee';
-import { getSavedGeminiApiKey } from './brewReview';
+import { callGeminiGenerateContent } from '../services/brewAiClient';
+import { getAppSettings } from '../storage/db';
 import { formatGrinderSetting, formatRatio } from './scaling';
 
 export interface FunkyAdjustmentInput {
@@ -13,6 +15,7 @@ export interface FunkyAdjustmentInput {
   customBeanText: string;
   twistGoal: string;
   grinder: GrinderType;
+  palateProfile?: DrinkerProfile | null;
 }
 
 function buildAdjustedSteps(
@@ -193,12 +196,13 @@ export async function adjustRecipeForBeanWithLlm(
   input: FunkyAdjustmentInput,
   apiKey?: string
 ): Promise<FunkyAdjustmentResult> {
-  const key = (apiKey ?? getSavedGeminiApiKey()).trim();
-  if (!key) {
+  const settings = getAppSettings();
+  const effectiveSettings = apiKey ? { ...settings, apiKey: apiKey.trim() } : settings;
+  if (effectiveSettings.authMode === 'byok' && !effectiveSettings.apiKey.trim()) {
     return adjustRecipeForBeanLocal(input);
   }
 
-  const { baseRecipe, bean, customBeanText, twistGoal, grinder } = input;
+  const { baseRecipe, bean, customBeanText, twistGoal, grinder, palateProfile } = input;
   const beanDesc =
     customBeanText.trim() ||
     (bean
@@ -208,6 +212,15 @@ export async function adjustRecipeForBeanWithLlm(
   const payload = {
     beanProfile: beanDesc,
     desiredTwist: twistGoal || 'Best balanced extraction for this bean',
+    drinkerPalateProfile: palateProfile
+      ? {
+          name: palateProfile.name,
+          targetBody: palateProfile.targetBody,
+          preferredNotes: palateProfile.preferredNotes,
+          dislikedNotes: palateProfile.dislikedNotes,
+          preferredStyle: palateProfile.preferredStyle,
+        }
+      : undefined,
     grinder,
     baseRecipe: {
       name: baseRecipe.name,
@@ -231,41 +244,20 @@ export async function adjustRecipeForBeanWithLlm(
 
   const prompt =
     'You are an expert specialty coffee barista (V60 & Hario Switch). ' +
-    'Adjust the baseRecipe to get the best cup out of beanProfile and desiredTwist. ' +
+    'Adjust the baseRecipe to get the best cup out of beanProfile, desiredTwist, and drinkerPalateProfile (if provided). ' +
     'Return strict JSON with: tempC (number, 80-99), waterG (number, reasonable 1:14 to 1:18 ratio for doseG), ' +
-    'c40Clicks (integer 8-45), encoreSetting (integer 1-40), tempDeltaPerStep (number, -8 to +5), ' +
+    'c40Clicks (integer 16-90 for Comandante C40 StarWave), encoreSetting (integer 1-40), tempDeltaPerStep (number, -8 to +5), ' +
     'changesSummary (string[], 2-4 concise bullet changes), rationale (string, 1-2 sentences).';
 
   try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-        key
-      )}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: `${prompt}\n\nInput:\n${JSON.stringify(payload)}` }],
-            },
-          ],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.4,
-          },
-        }),
-      }
-    );
-    if (!res.ok) {
-      throw new Error(`Gemini API HTTP ${res.status}`);
-    }
-    const json = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const raw = json.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!raw) throw new Error('Empty Gemini response');
+    const { text: raw } = await callGeminiGenerateContent({
+      model: effectiveSettings.tuningModel || 'gemini-4-hydrogen',
+      systemInstruction: prompt,
+      prompt: `Input:\n${JSON.stringify(payload)}`,
+      responseMimeType: 'application/json',
+      temperature: 0.4,
+      settings: effectiveSettings,
+    });
 
     const parsed = JSON.parse(raw) as {
       tempC?: number;
@@ -288,8 +280,8 @@ export async function adjustRecipeForBeanWithLlm(
       Math.max(minWater, Math.round(parsed.waterG ?? baseRecipe.waterG))
     );
     const newC40 = Math.min(
-      45,
-      Math.max(8, Math.round(parsed.c40Clicks ?? baseRecipe.c40Clicks ?? 22))
+      90,
+      Math.max(16, Math.round(parsed.c40Clicks ?? baseRecipe.c40Clicks ?? 35))
     );
     const newEncore = Math.min(
       40,

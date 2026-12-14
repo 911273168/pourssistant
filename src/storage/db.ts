@@ -1,12 +1,39 @@
-import { PRESET_BEANS, PRESET_RECIPES } from '../data/presets';
-import { BrewRecord, CoffeeBean, Recipe } from '../types/coffee';
+import {
+  PRESET_BEANS,
+  PRESET_GEAR,
+  PRESET_PROFILES,
+  PRESET_RECIPES,
+} from '../data/presets';
+import {
+  AppSettings,
+  BrewRecord,
+  CoffeeBean,
+  DrinkerProfile,
+  GearItem,
+  Recipe,
+} from '../types/coffee';
 
 const DB_NAME = 'pourcast_coffee_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const RECIPES_STORE = 'recipes';
 const BREWS_STORE = 'brews';
 const BEANS_STORE = 'beans';
+const GEAR_STORE = 'gear';
+const PROFILES_STORE = 'profiles';
+
 const BEANS_SEEDED_FLAG = 'pourcast_beans_seeded_v1';
+const GEAR_SEEDED_FLAG = 'pourssistant_gear_seeded_v1';
+const PROFILES_SEEDED_FLAG = 'pourssistant_profiles_seeded_v1';
+const SETTINGS_STORAGE_KEY = 'pourssistant_settings_v1';
+const LEGACY_GEMINI_KEY = 'pourcast_gemini_api_key';
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  authMode: 'byok',
+  apiKey: '',
+  lookupModel: 'gemini-2.5-flash-lite',
+  tuningModel: 'gemini-4-hydrogen',
+  hostedEndpoint: '',
+};
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -27,6 +54,12 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(BEANS_STORE)) {
         db.createObjectStore(BEANS_STORE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(GEAR_STORE)) {
+        db.createObjectStore(GEAR_STORE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(PROFILES_STORE)) {
+        db.createObjectStore(PROFILES_STORE, { keyPath: 'id' });
       }
     };
 
@@ -50,6 +83,47 @@ function openDb(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
+export function getAppSettings(): AppSettings {
+  if (typeof window === 'undefined') return { ...DEFAULT_APP_SETTINGS };
+  const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+  const legacyKey = window.localStorage.getItem(LEGACY_GEMINI_KEY) ?? '';
+  if (!raw) {
+    return {
+      ...DEFAULT_APP_SETTINGS,
+      apiKey: legacyKey,
+    };
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      authMode: parsed.authMode === 'hosted' ? 'hosted' : 'byok',
+      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : legacyKey,
+      lookupModel: parsed.lookupModel?.trim() || DEFAULT_APP_SETTINGS.lookupModel,
+      tuningModel: parsed.tuningModel?.trim() || DEFAULT_APP_SETTINGS.tuningModel,
+      hostedEndpoint: parsed.hostedEndpoint ?? '',
+    };
+  } catch {
+    return { ...DEFAULT_APP_SETTINGS, apiKey: legacyKey };
+  }
+}
+
+export function saveAppSettings(settings: AppSettings): void {
+  if (typeof window === 'undefined') return;
+  const cleaned: AppSettings = {
+    authMode: settings.authMode === 'hosted' ? 'hosted' : 'byok',
+    apiKey: settings.apiKey.trim(),
+    lookupModel: settings.lookupModel.trim() || DEFAULT_APP_SETTINGS.lookupModel,
+    tuningModel: settings.tuningModel.trim() || DEFAULT_APP_SETTINGS.tuningModel,
+    hostedEndpoint: settings.hostedEndpoint?.trim() ?? '',
+  };
+  window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(cleaned));
+  if (cleaned.apiKey) {
+    window.localStorage.setItem(LEGACY_GEMINI_KEY, cleaned.apiKey);
+  } else {
+    window.localStorage.removeItem(LEGACY_GEMINI_KEY);
+  }
+}
+
 export async function ensureSeedRecipes(): Promise<Recipe[]> {
   const db = await openDb();
   const existing = await getAllRecipes(db);
@@ -63,7 +137,6 @@ export async function ensureSeedRecipes(): Promise<Recipe[]> {
       if (!prev) {
         store.put(preset);
       } else {
-        // Preserve user-adjusted grind settings & favorites while ensuring new preset fields exist.
         store.put({
           ...preset,
           c40Clicks: prev.c40Clicks ?? preset.c40Clicks,
@@ -211,6 +284,125 @@ export async function deleteBean(id: string): Promise<void> {
   });
 }
 
+export async function ensureSeedGear(): Promise<GearItem[]> {
+  const db = await openDb();
+  const existing = await getAllGear(db);
+  const alreadySeeded =
+    typeof window !== 'undefined' &&
+    window.localStorage.getItem(GEAR_SEEDED_FLAG) === '1';
+
+  if (existing.length === 0 && !alreadySeeded) {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(GEAR_STORE, 'readwrite');
+      const store = tx.objectStore(GEAR_STORE);
+      PRESET_GEAR.forEach((g) => store.put(g));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(GEAR_SEEDED_FLAG, '1');
+    }
+    return getAllGear(db);
+  }
+  return existing;
+}
+
+export async function getAllGear(existingDb?: IDBDatabase): Promise<GearItem[]> {
+  const db = existingDb ?? (await openDb());
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(GEAR_STORE, 'readonly');
+    const req = tx.objectStore(GEAR_STORE).getAll();
+    req.onsuccess = () => {
+      const list = (req.result as GearItem[]).sort((a, b) => {
+        if (a.category !== b.category) return a.category.localeCompare(b.category);
+        return Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault));
+      });
+      resolve(list);
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveGearItem(item: GearItem): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(GEAR_STORE, 'readwrite');
+    tx.objectStore(GEAR_STORE).put(item);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function deleteGearItem(id: string): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(GEAR_STORE, 'readwrite');
+    tx.objectStore(GEAR_STORE).delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function ensureSeedProfiles(): Promise<DrinkerProfile[]> {
+  const db = await openDb();
+  const existing = await getAllProfiles(db);
+  const alreadySeeded =
+    typeof window !== 'undefined' &&
+    window.localStorage.getItem(PROFILES_SEEDED_FLAG) === '1';
+
+  if (existing.length === 0 && !alreadySeeded) {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PROFILES_STORE, 'readwrite');
+      const store = tx.objectStore(PROFILES_STORE);
+      PRESET_PROFILES.forEach((p) => store.put(p));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(PROFILES_SEEDED_FLAG, '1');
+    }
+    return getAllProfiles(db);
+  }
+  return existing;
+}
+
+export async function getAllProfiles(
+  existingDb?: IDBDatabase
+): Promise<DrinkerProfile[]> {
+  const db = existingDb ?? (await openDb());
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PROFILES_STORE, 'readonly');
+    const req = tx.objectStore(PROFILES_STORE).getAll();
+    req.onsuccess = () => {
+      const list = (req.result as DrinkerProfile[]).sort(
+        (a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))
+      );
+      resolve(list);
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveProfile(profile: DrinkerProfile): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PROFILES_STORE, 'readwrite');
+    tx.objectStore(PROFILES_STORE).put(profile);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function deleteProfile(id: string): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PROFILES_STORE, 'readwrite');
+    tx.objectStore(PROFILES_STORE).delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 export function brewToCsv(brew: BrewRecord): string {
   const header = [
     'time_s',
@@ -254,20 +446,26 @@ export interface PourCastBackup {
   recipes: Recipe[];
   beans: CoffeeBean[];
   brews: BrewRecord[];
+  gear?: GearItem[];
+  profiles?: DrinkerProfile[];
 }
 
 export function createBackupPayload(
   recipes: Recipe[],
   beans: CoffeeBean[],
-  brews: BrewRecord[]
+  brews: BrewRecord[],
+  gear: GearItem[] = [],
+  profiles: DrinkerProfile[] = []
 ): PourCastBackup {
   return {
     app: 'pourssistant',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     recipes,
     beans,
     brews,
+    gear,
+    profiles,
   };
 }
 
@@ -305,6 +503,18 @@ export function parseBackupPayload(rawJson: string): PourCastBackup {
     (br): br is BrewRecord =>
       Boolean(br && typeof br.id === 'string' && Array.isArray(br.samples))
   );
+  const validGear = Array.isArray(obj.gear)
+    ? obj.gear.filter(
+        (g): g is GearItem =>
+          Boolean(g && typeof g.id === 'string' && typeof g.category === 'string')
+      )
+    : [];
+  const validProfiles = Array.isArray(obj.profiles)
+    ? obj.profiles.filter(
+        (p): p is DrinkerProfile =>
+          Boolean(p && typeof p.id === 'string' && typeof p.name === 'string')
+      )
+    : [];
 
   return {
     app: 'pourssistant',
@@ -316,33 +526,47 @@ export function parseBackupPayload(rawJson: string): PourCastBackup {
     recipes: validRecipes,
     beans: validBeans,
     brews: validBrews,
+    gear: validGear,
+    profiles: validProfiles,
   };
 }
 
 export async function restoreFullBackup(
   backup: PourCastBackup,
   mode: 'merge' | 'replace' = 'merge'
-): Promise<{ recipes: Recipe[]; beans: CoffeeBean[]; brews: BrewRecord[] }> {
+): Promise<{
+  recipes: Recipe[];
+  beans: CoffeeBean[];
+  brews: BrewRecord[];
+  gear: GearItem[];
+  profiles: DrinkerProfile[];
+}> {
   const db = await openDb();
 
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(
-      [RECIPES_STORE, BEANS_STORE, BREWS_STORE],
+      [RECIPES_STORE, BEANS_STORE, BREWS_STORE, GEAR_STORE, PROFILES_STORE],
       'readwrite'
     );
     const recipeStore = tx.objectStore(RECIPES_STORE);
     const beanStore = tx.objectStore(BEANS_STORE);
     const brewStore = tx.objectStore(BREWS_STORE);
+    const gearStore = tx.objectStore(GEAR_STORE);
+    const profileStore = tx.objectStore(PROFILES_STORE);
 
     if (mode === 'replace') {
       recipeStore.clear();
       beanStore.clear();
       brewStore.clear();
+      gearStore.clear();
+      profileStore.clear();
     }
 
     backup.recipes.forEach((r) => recipeStore.put(r));
     backup.beans.forEach((b) => beanStore.put(b));
     backup.brews.forEach((br) => brewStore.put(br));
+    (backup.gear ?? []).forEach((g) => gearStore.put(g));
+    (backup.profiles ?? []).forEach((p) => profileStore.put(p));
 
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
@@ -350,13 +574,21 @@ export async function restoreFullBackup(
 
   if (typeof window !== 'undefined') {
     window.localStorage.setItem(BEANS_SEEDED_FLAG, '1');
+    if ((backup.gear ?? []).length > 0) {
+      window.localStorage.setItem(GEAR_SEEDED_FLAG, '1');
+    }
+    if ((backup.profiles ?? []).length > 0) {
+      window.localStorage.setItem(PROFILES_SEEDED_FLAG, '1');
+    }
   }
 
-  const [recipes, beans, brews] = await Promise.all([
+  const [recipes, beans, brews, gear, profiles] = await Promise.all([
     getAllRecipes(db),
     getAllBeans(db),
     getAllBrews(),
+    getAllGear(db),
+    getAllProfiles(db),
   ]);
 
-  return { recipes, beans, brews };
+  return { recipes, beans, brews, gear, profiles };
 }

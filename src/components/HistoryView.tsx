@@ -23,10 +23,37 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     brews[0]?.id ?? null
   );
 
-  const selectedBrew = useMemo(
-    () => brews.find((b) => b.id === selectedId) ?? brews[0] ?? null,
-    [brews, selectedId]
+  const [drinkerFilter, setDrinkerFilter] = useState<string>('all');
+
+  const availableDrinkers = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          brews
+            .map((b) => b.drinkerNickname?.trim())
+            .filter((n): n is string => Boolean(n))
+        )
+      ),
+    [brews]
   );
+
+  const filteredBrews = useMemo(() => {
+    if (drinkerFilter === 'all') return brews;
+    if (drinkerFilter === '__unassigned__') {
+      return brews.filter((b) => !b.drinkerNickname?.trim());
+    }
+    return brews.filter((b) => b.drinkerNickname?.trim() === drinkerFilter);
+  }, [brews, drinkerFilter]);
+
+  const selectedBrew = useMemo(
+    () =>
+      filteredBrews.find((b) => b.id === selectedId) ??
+      filteredBrews[0] ??
+      null,
+    [filteredBrews, selectedId]
+  );
+
+  
 
   const [draftNotes, setDraftNotes] = useState<string>(
     selectedBrew?.notes ?? ''
@@ -105,11 +132,27 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   return (
     <div className="history-layout">
       <aside className="panel history-list">
-        <div className="panel-header">
-          <span className="panel-title">Brew Logs ({brews.length})</span>
+        <div className="panel-header" style={{ gap: '8px', flexWrap: 'wrap' }}>
+          <span className="panel-title">Brew Logs ({filteredBrews.length})</span>
+          {availableDrinkers.length > 0 && (
+            <select
+              value={drinkerFilter}
+              aria-label="Filter by Drinker"
+              onChange={(e) => setDrinkerFilter(e.target.value)}
+              style={{ maxWidth: '150px', fontSize: '0.8rem', padding: '4px 8px' }}
+            >
+              <option value="all">All Drinkers ({brews.length})</option>
+              {availableDrinkers.map((nick) => (
+                <option key={nick} value={nick}>
+                  {nick}
+                </option>
+              ))}
+              <option value="__unassigned__">Unassigned</option>
+            </select>
+          )}
         </div>
         <div className="brew-items">
-          {brews.map((b) => (
+          {filteredBrews.map((b) => (
             <button
               key={b.id}
               type="button"
@@ -127,6 +170,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   {b.actualDoseG}g → {b.actualWaterG.toFixed(0)}g
                   {b.brewStyle === 'iced' && b.iceG ? ` (+${b.iceG}g ice)` : ''}
                 </span>
+                {b.drinkerNickname && (
+                  <span className="badge-soft">{b.drinkerNickname}</span>
+                )}
                 <span>{formatSeconds(b.durationSec)}</span>
                 <span>{new Date(b.startedAt).toLocaleDateString()}</span>
               </div>
@@ -146,6 +192,15 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 {selectedBrew.beanName ? ` · Bean: ${selectedBrew.beanName}` : ''}
                 {selectedBrew.brewStyle === 'iced'
                   ? ` · Iced Flash (${selectedBrew.iceG ?? 0}g ice)`
+                  : ''}{' '}
+                {selectedBrew.drinkerNickname
+                  ? ` · Drinker: ${selectedBrew.drinkerNickname}`
+                  : ''}
+                {selectedBrew.profileName
+                  ? ` · Profile: ${selectedBrew.profileName}`
+                  : ''}
+                {typeof selectedBrew.bedHitTimeSec === 'number'
+                  ? ` · Bed Hit ${formatSeconds(selectedBrew.bedHitTimeSec)}`
                   : ''}{' '}
                 · {selectedBrew.actualDoseG}g beans →{' '}
                 {selectedBrew.actualWaterG.toFixed(1)}g hot water (
@@ -203,6 +258,37 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               currentTimeSec={selectedBrew.durationSec}
               height={260}
             />
+          )}
+
+          {selectedBrew.sensory && (
+            <div className="sensory-summary-strip">
+              <span className="micro-label">Sensory Scores</span>
+              <div className="sensory-chip-list">
+                <span>Acidity {selectedBrew.sensory.acidity}/5</span>
+                <span>Sweetness {selectedBrew.sensory.sweetness}/5</span>
+                <span>Bitterness {selectedBrew.sensory.bitterness}/5</span>
+                <span>Body {selectedBrew.sensory.body}/5</span>
+                <span>Clarity {selectedBrew.sensory.clarity}/5</span>
+              </div>
+            </div>
+          )}
+
+          {selectedBrew.sensoryTune && (
+            <div className="history-review-box">
+              <div className="review-panel-top">
+                <strong>AI Next-Brew Tune</strong>
+                <span className="badge-soft">
+                  {selectedBrew.sensoryTune.source === 'gemini'
+                    ? 'Stateless Tune (Gemini)'
+                    : 'Deterministic Barista Tune'}
+                </span>
+              </div>
+              <p className="review-summary">{selectedBrew.sensoryTune.diagnosis}</p>
+              <div className="micro-hint">
+                {selectedBrew.sensoryTune.grindLockedReason} · Levers:{' '}
+                {selectedBrew.sensoryTune.leversChanged.join(', ') || 'No change'}
+              </div>
+            </div>
           )}
 
           {selectedBrew.llmReview && (

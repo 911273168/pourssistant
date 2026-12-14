@@ -1,17 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bean,
+  Calendar,
   CheckCircle2,
   Clock,
   Coffee,
   Droplets,
   Flame,
   KeyRound,
+  Lock,
   Play,
   RefreshCw,
   RotateCcw,
   Save,
   Scale,
+  Settings2,
   ShieldAlert,
   SlidersHorizontal,
   Snowflake,
@@ -27,8 +30,6 @@ import { audioGuidance } from '../engine/audio';
 import {
   computeBrewTelemetry,
   generateBrewReviewWithLlm,
-  getSavedGeminiApiKey,
-  saveGeminiApiKey,
 } from '../engine/brewReview';
 import { recommendDailyBrewWithLlm } from '../engine/dailyRecommender';
 import {
@@ -37,8 +38,17 @@ import {
   getExpectedWeightAtTime,
 } from '../engine/pacing';
 import { adjustRecipeForBeanWithLlm } from '../engine/recipeAdjuster';
-import { formatGrinderSetting, formatRatio, scaleRecipe } from '../engine/scaling';
+import {
+  calculateDaysOffRoast,
+  formatGrinderSetting,
+  formatRatio,
+  micronsToSetting,
+  scaleRecipe,
+  settingToMicrons,
+  suggestMicroBrewSplits,
+} from '../engine/scaling';
 import { WeightSignalFilter } from '../engine/weightFilter';
+import { generateStatelessTune } from '../services/brewAiClient';
 import {
   BrewerType,
   BrewLlmReview,
@@ -48,12 +58,17 @@ import {
   CoffeeBean,
   DailyFlavorGoal,
   DailyRecommendation,
+  DrinkerProfile,
   FilteredWeightState,
   FunkyAdjustmentResult,
+  GearItem,
   GrinderType,
   PourFeelTag,
   Recipe,
   ScaleOcrResult,
+  SensoryScores,
+  SensoryTuneResult,
+  StepRoundingMode,
   TasteTag,
 } from '../types/coffee';
 import { PourChart } from './PourChart';
@@ -62,25 +77,46 @@ import { ScaleCameraPanel } from './ScaleCameraPanel';
 interface BrewStudioProps {
   recipes: Recipe[];
   beans: CoffeeBean[];
+  gear: GearItem[];
+  profiles: DrinkerProfile[];
+  brews: BrewRecord[];
   selectedRecipeId: string;
   selectedBeanId: string;
+  selectedProfileId: string;
+  selectedGrinderId: string;
+  selectedBrewerId: string;
+  selectedFilterId: string;
   onSelectRecipe: (id: string) => void;
   onSelectBean: (id: string) => void;
+  onSelectProfile: (id: string) => void;
+  onSelectGrinderId: (id: string) => void;
+  onSelectBrewerId: (id: string) => void;
+  onSelectFilterId: (id: string) => void;
   onSaveBrew: (brew: BrewRecord) => Promise<void>;
   onUpdateRecipe: (recipe: Recipe) => Promise<void>;
   onDeductBeanMass: (beanId: string, usedG: number) => Promise<number | null>;
+  onOpenSettings: () => void;
 }
 
 export const BrewStudio: React.FC<BrewStudioProps> = ({
   recipes,
   beans,
+  gear,
+  profiles,
+  brews,
   selectedRecipeId,
   selectedBeanId,
+  selectedProfileId,
+  selectedGrinderId,
+  selectedFilterId,
   onSelectRecipe,
   onSelectBean,
+  onSelectGrinderId,
+  onSelectFilterId,
   onSaveBrew,
   onUpdateRecipe,
   onDeductBeanMass,
+  onOpenSettings,
 }) => {
   const baseRecipe = useMemo(
     () => recipes.find((r) => r.id === selectedRecipeId) ?? recipes[0],
@@ -92,9 +128,48 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
     [beans, selectedBeanId]
   );
 
+  const grinders = useMemo(
+    () => gear.filter((g) => g.category === 'grinder'),
+    [gear]
+  );
+  const brewersGear = useMemo(
+    () => gear.filter((g) => g.category === 'brewer'),
+    [gear]
+  );
+  const filtersGear = useMemo(
+    () => gear.filter((g) => g.category === 'filter'),
+    [gear]
+  );
+
+  const selectedProfile = useMemo(
+    () => profiles.find((p) => p.id === selectedProfileId) ?? profiles[0] ?? null,
+    [profiles, selectedProfileId]
+  );
+  const selectedGrinderGear = useMemo(
+    () => grinders.find((g) => g.id === selectedGrinderId) ?? grinders[0] ?? null,
+    [grinders, selectedGrinderId]
+  );
+  const selectedBrewerGear = useMemo(
+    () =>
+      brewersGear.find((g) => g.brewerType === baseRecipe?.brewer && g.isDefault) ??
+      brewersGear.find((g) => g.brewerType === baseRecipe?.brewer) ??
+      null,
+    [brewersGear, baseRecipe?.brewer]
+  );
+  const selectedFilterGear = useMemo(
+    () => filtersGear.find((g) => g.id === selectedFilterId) ?? filtersGear[0] ?? null,
+    [filtersGear, selectedFilterId]
+  );
+
+  const clickMultiplier = selectedGrinderGear?.clickMultiplier ?? 1;
+  const daysOffRoast = useMemo(
+    () => calculateDaysOffRoast(selectedBean?.roastDate),
+    [selectedBean?.roastDate]
+  );
+
   // Daily AI Matchmaker ("What's today's vibes?") state
   const [showMatchmaker, setShowMatchmaker] = useState<boolean>(false);
-  const [flavorGoal, setFlavorGoal] = useState<DailyFlavorGoal>('bright_floral');
+  const [flavorGoal, setFlavorGoal] = useState<DailyFlavorGoal>('any');
   const [tempPref, setTempPref] = useState<'any' | 'hot' | 'iced'>('any');
   const [brewerPref, setBrewerPref] = useState<'any' | BrewerType>('any');
   const [prioritizeLowBag, setPrioritizeLowBag] = useState<boolean>(true);
@@ -105,6 +180,14 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
 
   // "Feeling funky?" recipe preset adjuster state
   const [showFunky, setShowFunky] = useState<boolean>(false);
+  const [funkyBeanId, setFunkyBeanId] = useState<string>(
+    () => selectedBean?.id ?? '__custom__'
+  );
+  useEffect(() => {
+    if (selectedBean?.id) {
+      setFunkyBeanId(selectedBean.id);
+    }
+  }, [selectedBean?.id]);
   const [funkyCustomBean, setFunkyCustomBean] = useState<string>('');
   const [funkyTwist, setFunkyTwist] = useState<string>('');
   const [funkyResult, setFunkyResult] = useState<FunkyAdjustmentResult | null>(null);
@@ -153,15 +236,24 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
     return Number.isFinite(val) && val > 0 ? val : baseRecipe?.doseG ?? 15;
   }, [targetDoseInput, baseRecipe]);
 
+  const [stepRounding] = useState<StepRoundingMode>('round');
   const scaledRecipe = useMemo(
     () =>
       scaleRecipe(baseRecipe, parsedDose, {
         scalePourDurations,
         brewStyle,
         icePercent,
+        grinder: selectedGrinderGear,
+        stepRounding,
       }),
-    [baseRecipe, parsedDose, scalePourDurations, brewStyle, icePercent]
+    [baseRecipe, parsedDose, scalePourDurations, brewStyle, icePercent, selectedGrinderGear, stepRounding,]
   );
+
+// const currentMicrons = settingToMicrons(c40Clicks, selectedGrinderGear);
+// onSelectGrinderId(matchedGear.id);
+// if (fam === 'comandante-c40') {
+//   setC40Clicks(micronsToSetting(currentMicrons, matchedGear, stepRounding));
+// }
 
   // Automatically apply scaled grinder settings when recipe, bean dose, or hot/iced changes
   useEffect(() => {
@@ -183,6 +275,7 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
   const [isRunning, setIsRunning] = useState(false);
   const [autoStartArmed, setAutoStartArmed] = useState(true);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [bedHitTimeSec, setBedHitTimeSec] = useState<number | undefined>(undefined);
   const [samples, setSamples] = useState<BrewSample[]>([]);
   const [simResetSignal, setSimResetSignal] = useState(0);
 
@@ -208,7 +301,18 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
   const [rating, setRating] = useState(5);
   const [tasteTag, setTasteTag] = useState<TasteTag>('balanced');
   const [pourFeel, setPourFeel] = useState<PourFeelTag>('smooth');
+  const [sensory, setSensory] = useState<SensoryScores>({
+    acidity: 3,
+    sweetness: 4,
+    bitterness: 2,
+    body: 3,
+    clarity: 4,
+  });
   const [notes, setNotes] = useState('');
+  const [drinkerNickname, setDrinkerNickname] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return window.localStorage.getItem('pourssistant_last_drinker') ?? '';
+  });
   const [nextTimeChanges, setNextTimeChanges] = useState('');
   const [nextC40Clicks, setNextC40Clicks] = useState<number>(22);
   const [nextEncoreSetting, setNextEncoreSetting] = useState<number>(16);
@@ -216,11 +320,27 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
   const [saveGrindToRecipe, setSaveGrindToRecipe] = useState(false);
   const [llmReview, setLlmReview] = useState<BrewLlmReview | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
-  const [showKeyConfig, setShowKeyConfig] = useState(false);
-  const [geminiKeyInput, setGeminiKeyInput] = useState<string>(() =>
-    getSavedGeminiApiKey()
-  );
+  const [sensoryTune, setSensoryTune] = useState<SensoryTuneResult | null>(null);
+  const [tuneLoading, setTuneLoading] = useState(false);
   const [saveBanner, setSaveBanner] = useState('');
+
+  // Keep grinderType synced with selected Grinder gear
+  useEffect(() => {
+    if (!selectedGrinderGear) return;
+    if (selectedGrinderGear.grinderFamily === 'baratza-encore') {
+      setGrinderType('baratza-encore');
+    } else {
+      setGrinderType('comandante-c40');
+    }
+  }, [selectedGrinderGear]);
+
+  const microBrewSplits = useMemo(
+    () =>
+      selectedBean && selectedBean.remainingG > 0 && selectedBean.remainingG <= 32
+        ? suggestMicroBrewSplits(selectedBean.remainingG, baseRecipe?.doseG ?? 15)
+        : [],
+    [selectedBean, baseRecipe?.doseG]
+  );
 
   const startEpochRef = useRef<number | null>(null);
   const lastStepIdxRef = useRef<number>(-1);
@@ -246,6 +366,7 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
       },
     ]);
     setElapsedSec(0);
+    setBedHitTimeSec(undefined);
     setPendingBrew(null);
     setSaveBanner('');
     setIsRunning(true);
@@ -263,6 +384,7 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
     filterRef.current.reset(false);
     audioGuidance.reset();
     setElapsedSec(0);
+    setBedHitTimeSec(undefined);
     setSamples([]);
     setPendingBrew(null);
     setSimResetSignal((n) => n + 1);
@@ -438,7 +560,19 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
   const handleFinishBrew = () => {
     setIsRunning(false);
     audioGuidance.reset();
-    const activeGrind = grindInput.trim() || scaledRecipe.grindNote;
+    const activeGrind =
+      grindInput.trim() ||
+      formatGrinderSetting(
+        grinderType,
+        grinderType === 'baratza-encore' ? encoreSetting : c40Clicks,
+        clickMultiplier,
+        selectedGrinderGear
+      );
+    const activeGearIds = [
+      selectedGrinderGear?.id,
+      selectedBrewerGear?.id,
+      selectedFilterGear?.id,
+    ].filter((id): id is string => Boolean(id));
     const finalRecord: BrewRecord = {
       id: `brew-${Date.now()}`,
       recipeId: scaledRecipe.id,
@@ -448,6 +582,9 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
       beanName: selectedBean
         ? `${selectedBean.name}${selectedBean.origin ? ` (${selectedBean.origin})` : ''}`
         : undefined,
+      profileId: selectedProfile?.id,
+      profileName: selectedProfile?.name,
+      gearIds: activeGearIds,
       baseDoseG: scaledRecipe.baseDoseG,
       actualDoseG: scaledRecipe.doseG,
       brewStyle: scaledRecipe.brewStyle,
@@ -460,17 +597,26 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
       encoreSetting,
       grindNote: activeGrind,
       durationSec: Math.round(elapsedSec),
+      bedHitTimeSec,
       startedAt: Date.now(),
       samples,
       rating: 5,
       tasteTag: 'balanced',
       pourFeel: 'smooth',
+      sensory: {
+        acidity: 3,
+        sweetness: 4,
+        bitterness: 2,
+        body: 3,
+        clarity: 4,
+      },
       notes: '',
       nextTimeChanges: '',
     };
     setRating(5);
     setTasteTag('balanced');
     setPourFeel('smooth');
+    setSensory({ acidity: 3, sweetness: 4, bitterness: 2, body: 3, clarity: 4 });
     setNotes('');
     setNextTimeChanges('');
     setNextC40Clicks(c40Clicks);
@@ -479,19 +625,76 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
     setSaveGrindToRecipe(false);
     setDeductBeanOnSave(Boolean(selectedBean));
     setLlmReview(null);
+    setSensoryTune(null);
     setPendingBrew(finalRecord);
     void runLlmReview(finalRecord, 5, 'balanced', 'smooth', '');
   };
 
+  const handleRunSensoryTune = async () => {
+    if (!pendingBrew || !baseRecipe) return;
+    setTuneLoading(true);
+    const recentBeanBrews = brews
+      .filter((b) => (pendingBrew.beanId ? b.beanId === pendingBrew.beanId : true))
+      .slice(0, 4);
+    const tune = await generateStatelessTune({
+      recipe: scaledRecipe,
+      baseRecipe,
+      bean: selectedBean,
+      profile: selectedProfile,
+      activeGear: {
+        grinder: selectedGrinderGear,
+        brewer: selectedBrewerGear,
+        filter: selectedFilterGear,
+      },
+      recentBrews: recentBeanBrews,
+      latestBrew: {
+        durationSec: pendingBrew.durationSec,
+        bedHitTimeSec: pendingBrew.bedHitTimeSec,
+        actualWaterG: pendingBrew.actualWaterG,
+        actualDoseG: pendingBrew.actualDoseG,
+        grinderType,
+        c40Clicks,
+        encoreSetting,
+        rating,
+        tasteTag,
+        pourFeel,
+        sensory,
+        notes,
+      },
+    });
+    setSensoryTune(tune);
+    setTuneLoading(false);
+  };
+
+  const handleApplySensoryTune = async () => {
+    if (!sensoryTune) return;
+    const tunedToSave: Recipe = {
+      ...sensoryTune.tunedRecipe,
+      id: `recipe-tuned-${Date.now()}`,
+      isPreset: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await onUpdateRecipe(tunedToSave);
+    onSelectRecipe(tunedToSave.id);
+    setSaveBanner(`Saved & loaded tuned recipe "${tunedToSave.name}"!`);
+  };
+
   const handleGetDailySuggestion = async () => {
     setRecLoading(true);
-    const rec = await recommendDailyBrewWithLlm(beans, recipes, {
-      flavorGoal,
-      tempPref,
-      brewerPref,
-      prioritizeLowBag,
-      cravingNote,
-    });
+    const rec = await recommendDailyBrewWithLlm(
+      beans,
+      recipes,
+      {
+        flavorGoal,
+        tempPref,
+        brewerPref,
+        prioritizeLowBag,
+        cravingNote,
+      },
+      undefined,
+      selectedProfile
+    );
     setDailyRec(rec);
     setRecLoading(false);
   };
@@ -511,14 +714,21 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
 
   const handleConfirmSaveBrew = async () => {
     if (!pendingBrew) return;
+    const trimmedNickname = drinkerNickname.trim();
+    if (trimmedNickname && typeof window !== 'undefined') {
+      window.localStorage.setItem('pourssistant_last_drinker', trimmedNickname);
+    }
     await onSaveBrew({
       ...pendingBrew,
+      drinkerNickname: trimmedNickname || undefined,
       rating,
       tasteTag,
       pourFeel,
+      sensory,
       notes,
       nextTimeChanges,
       llmReview: llmReview ?? undefined,
+      sensoryTune: sensoryTune ?? undefined,
     });
     let remainingAfter: number | null = null;
     if (deductBeanOnSave && pendingBrew.beanId) {
@@ -555,12 +765,22 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
   const handleGetFunkyAdjustment = async () => {
     if (!baseRecipe) return;
     setFunkyLoading(true);
+    const targetBean =
+      funkyBeanId === '__custom__'
+        ? null
+        : (beans.find((b) => b.id === funkyBeanId) ?? selectedBean);
+
+    if (targetBean && targetBean.id !== selectedBean?.id) {
+      onSelectBean(targetBean.id);
+    }
+
     const res = await adjustRecipeForBeanWithLlm({
       baseRecipe,
-      bean: selectedBean,
+      bean: targetBean,
       customBeanText: funkyCustomBean,
       twistGoal: funkyTwist,
       grinder: grinderType,
+      palateProfile: selectedProfile,
     });
     setFunkyResult(res);
     setFunkySaveName(res.adjustedRecipe.name);
@@ -595,21 +815,23 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
   const baseGrindVal = isEncore
     ? baseRecipe.encoreSetting
     : baseRecipe.c40Clicks;
-  const minGrind = isEncore ? 1 : 8;
-  const maxGrind = isEncore ? 40 : 45;
+  const minGrind =
+    selectedGrinderGear?.minSetting ?? (isEncore ? 1 : 8);
+  const maxGrind =
+    selectedGrinderGear?.maxSetting ?? (isEncore ? 40 : 45);
   const stepActiveGrind = (delta: number) => {
     if (isEncore) {
-      setEncoreSetting((v) => Math.min(40, Math.max(1, v + delta)));
+      setEncoreSetting((v) => Math.min(maxGrind, Math.max(minGrind, v + delta)));
     } else {
-      setC40Clicks((v) => Math.min(45, Math.max(8, v + delta)));
+      setC40Clicks((v) => Math.min(maxGrind, Math.max(minGrind, v + delta)));
     }
   };
   const nextActiveGrindVal = isEncore ? nextEncoreSetting : nextC40Clicks;
   const stepNextGrind = (delta: number) => {
     if (isEncore) {
-      setNextEncoreSetting((v) => Math.min(40, Math.max(1, v + delta)));
+      setNextEncoreSetting((v) => Math.min(maxGrind, Math.max(minGrind, v + delta)));
     } else {
-      setNextC40Clicks((v) => Math.min(45, Math.max(8, v + delta)));
+      setNextC40Clicks((v) => Math.min(maxGrind, Math.max(minGrind, v + delta)));
     }
   };
 
@@ -646,34 +868,13 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              onClick={() => setShowKeyConfig((v) => !v)}
-              title="Optional Gemini API key for live LLM recommendations"
+              onClick={onOpenSettings}
+              title="Configure AI auth mode, API key, and models"
             >
-              <KeyRound size={14} /> Gemini Key
+              <KeyRound size={14} /> AI Settings
             </button>
           </div>
         </div>
-
-        {showKeyConfig && !pendingBrew && (
-          <div className="key-config-bar" style={{ marginTop: 10 }}>
-            <input
-              type="password"
-              value={geminiKeyInput}
-              placeholder="Optional Gemini API key (stored locally in browser)"
-              onChange={(e) => setGeminiKeyInput(e.target.value)}
-            />
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                saveGeminiApiKey(geminiKeyInput);
-                setShowKeyConfig(false);
-              }}
-            >
-              Save Key
-            </button>
-          </div>
-        )}
 
         {showMatchmaker && (
           <div className="matchmaker-body">
@@ -686,6 +887,7 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                     setFlavorGoal(e.target.value as DailyFlavorGoal)
                   }
                 >
+                  <option value="any">Anything (use note / open) </option>
                   <option value="bright_floral">Bright, Floral &amp; Tea-like</option>
                   <option value="sweet_balanced">Sweet, Round &amp; Balanced</option>
                   <option value="fruity_funky">Juicy, Fruity / Funky</option>
@@ -794,24 +996,64 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                 <select
                   value={baseRecipe.id}
                   onChange={(e) => onSelectRecipe(e.target.value)}
+                  disabled={isRunning}
                 >
-                  {recipes.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} ({formatRatio(r.doseG, r.waterG)})
-                    </option>
-                  ))}
+                  <optgroup label="Hario V60">
+                    {recipes
+                      .filter((r) => r.brewer === 'v60')
+                      .map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.isFavorite ? '★ ' : ''}{r.name} ({r.doseG}g : {r.waterG}g · {formatRatio(r.doseG, r.waterG)})
+                        </option>
+                      ))}
+                  </optgroup>
+                  <optgroup label="Hario Switch">
+                    {recipes
+                      .filter((r) => r.brewer === 'hario-switch')
+                      .map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.isFavorite ? '★ ' : ''}{r.name} ({r.doseG}g : {r.waterG}g · {formatRatio(r.doseG, r.waterG)})
+                        </option>
+                      ))}
+                  </optgroup>
                 </select>
               </div>
 
               <div className="form-group">
-                <label>Specific Bean Type (or uses selected bag)</label>
+                <label>Bean from Cellar</label>
+                <select
+                  value={funkyBeanId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setFunkyBeanId(nextId);
+                    if (nextId !== '__custom__') {
+                      onSelectBean(nextId);
+                    }
+                  }}
+                  disabled={isRunning}
+                >
+                  {beans.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.process}, {b.roastLevel} · {b.remainingG.toFixed(0)}g left)
+                    </option>
+                  ))}
+                  <option value="__custom__">+ Custom / Unlisted Bean...</option>
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label>
+                  {funkyBeanId === '__custom__'
+                    ? 'Custom Bean Description'
+                    : 'Extra Bean Note (Optional)'}
+                </label>
                 <input
                   type="text"
                   value={funkyCustomBean}
                   placeholder={
-                    selectedBean
-                      ? `${selectedBean.name} (${selectedBean.process}, ${selectedBean.roastLevel})`
-                      : 'e.g. Anaerobic Natural Gesha, Dark Sumatra, Decaf...'
+                    funkyBeanId === '__custom__'
+                      ? 'e.g. Anaerobic Natural Gesha, Dark Sumatra, Decaf...'
+                      : 'Optional override or roast/aging note...'
                   }
                   onChange={(e) => setFunkyCustomBean(e.target.value)}
                 />
@@ -914,11 +1156,24 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
             onChange={(e) => onSelectRecipe(e.target.value)}
             disabled={isRunning}
           >
-            {recipes.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.isFavorite ? '★ ' : ''}[{r.brewer === 'hario-switch' ? 'Switch' : 'V60'}] {r.name} ({r.doseG}g : {r.waterG}g · {formatRatio(r.doseG, r.waterG)})
-              </option>
-            ))}
+            <optgroup label="Hario V60">
+              {recipes
+                .filter((r) => r.brewer === 'v60')
+                .map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.isFavorite ? '★ ' : ''}{r.name} ({r.doseG}g : {r.waterG}g · {formatRatio(r.doseG, r.waterG)})
+                  </option>
+                ))}
+            </optgroup>
+            <optgroup label="Hario Switch">
+              {recipes
+                .filter((r) => r.brewer === 'hario-switch')
+                .map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.isFavorite ? '★ ' : ''}{r.name} ({r.doseG}g : {r.waterG}g · {formatRatio(r.doseG, r.waterG)})
+                  </option>
+                ))}
+            </optgroup>
           </select>
           <div className="bean-select-row">
             <Bean size={13} className="muted-icon" />
@@ -941,6 +1196,11 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                 </option>
               ))}
             </select>
+            {daysOffRoast !== null && (
+              <span className="badge-soft rest-badge" title={`Roasted ${selectedBean?.roastDate}`}>
+                <Calendar size={11} /> {daysOffRoast}d rest
+              </span>
+            )}
             {selectedBean && selectedBean.remainingG > 0 && (
               <button
                 type="button"
@@ -954,6 +1214,76 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                 Use {selectedBean.remainingG.toFixed(1)}g
               </button>
             )}
+          </div>
+          {microBrewSplits.length > 0 && (
+            <div className="micro-split-row">
+              <span className="micro-hint">Leftover dose split:</span>
+              {microBrewSplits.map((split, idx) => {
+                const splitSummary =
+                  split.cups === 2
+                    ? `${split.dosePerCupG}g + ${split.dosePerCupG}g`
+                    : `${split.dosePerCupG}g`;
+                const splitTitle =
+                  split.leftoverG > 0
+                    ? `${split.cups} brew${split.cups > 1 ? 's' : ''} · ${split.leftoverG}g remaining`
+                    : `${split.cups} brew${split.cups > 1 ? 's' : ''} · 0g leftover`;
+                return (
+                  <button
+                    key={`split-${idx}`}
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={isRunning}
+                    title={splitTitle}
+                    onClick={() => setTargetDoseInput(String(split.dosePerCupG))}
+                  >
+                    {split.label} ({splitSummary})
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Active Gear Context: Derived Brewer, Filter Paper & Drinker */}
+        <div className="setup-field context-field">
+          <div className="label-action-row">
+            <label className="micro-label">
+              <Coffee size={13} /> Brewer &amp; Filter
+            </label>
+            <span className="badge-soft" title={selectedBrewerGear?.notes}>
+              {selectedBrewerGear?.name ??
+                (baseRecipe.brewer === 'hario-switch'
+                  ? 'Hario Switch'
+                  : 'Hario V60')}
+            </span>
+          </div>
+          <div className="context-select-stack" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <select
+              value={selectedFilterGear?.id ?? ''}
+              disabled={isRunning}
+              aria-label="Active Filter Paper"
+              onChange={(e) => onSelectFilterId(e.target.value)}
+            >
+              {filtersGear.map((g) => (
+                <option key={g.id} value={g.id}>
+                  Filter: {g.name}
+                </option>
+              ))}
+            </select>
+            {(selectedFilterGear?.absorptionNote || selectedFilterGear?.flowRateNote) && (
+              <div className="micro-hint">
+                {selectedFilterGear.absorptionNote ?? selectedFilterGear.flowRateNote}
+              </div>
+            )}
+            <input
+              type="text"
+              list="drinker-nicknames-list"
+              value={drinkerNickname}
+              disabled={isRunning}
+              aria-label="Drinker Nickname"
+              placeholder="Drinker nickname (e.g. Shannon, Tetsuya, etc.)"
+              onChange={(e) => setDrinkerNickname(e.target.value)}
+            />
           </div>
         </div>
 
@@ -1028,21 +1358,45 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
 
         <div className="setup-field grind-field">
           <div className="label-action-row">
-            <label className="micro-label">Grinder</label>
+            <label className="micro-label">
+              <Settings2 size={13} /> Grinder
+              {clickMultiplier !== 1 ? ` (${clickMultiplier}x dial)` : ''}
+            </label>
             <select
               className="compact-select"
-              value={grinderType}
+              value={selectedGrinderGear?.id ?? grinderType}
               disabled={isRunning}
               onChange={(e) => {
-                const next = e.target.value as GrinderType;
-                setGrinderType(next);
-                if (typeof window !== 'undefined') {
-                  window.localStorage.setItem('pourssistant_grinder', next);
+                const val = e.target.value;
+                const matchedGear = grinders.find((g) => g.id === val);
+                if (matchedGear) {
+                  const currentMicrons = settingToMicrons(
+                    c40Clicks,
+                    selectedGrinderGear
+                  );
+                  onSelectGrinderId(matchedGear.id);
+                  const fam =
+                    matchedGear.grinderFamily === 'baratza-encore'
+                      ? 'baratza-encore'
+                      : 'comandante-c40';
+                  setGrinderType(fam);
+                  if (fam === 'comandante-c40') {
+                    setC40Clicks(
+                      micronsToSetting(currentMicrons, matchedGear, stepRounding)
+                    );
+                  }
+                  if (typeof window !== 'undefined') {
+                    window.localStorage.setItem('pourssistant_grinder', fam);
+                  }
                 }
               }}
+                  
             >
-              <option value="comandante-c40">Comandante C40</option>
-              <option value="baratza-encore">Baratza Encore</option>
+              {grinders.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
             </select>
           </div>
           <div className="c40-row">
@@ -1057,7 +1411,7 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                 −
               </button>
               <span className="c40-readout">
-                <strong>{formatGrinderSetting(grinderType, activeGrindVal)}</strong>
+                <strong>{formatGrinderSetting(grinderType, activeGrindVal, clickMultiplier)}</strong>
               </span>
               <button
                 type="button"
@@ -1175,13 +1529,26 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                   <Play size={16} /> Start Brew Timer
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className="btn btn-amber btn-lg"
-                  onClick={handleFinishBrew}
-                >
-                  <Square size={16} /> Finish Brew
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className={`btn btn-secondary btn-lg ${typeof bedHitTimeSec === 'number' ? 'bed-hit-recorded' : ''}`}
+                    onClick={() => setBedHitTimeSec(Math.round(elapsedSec))}
+                    title="Tap the exact moment water drains down to the top of the coffee bed"
+                  >
+                    <Clock size={16} />{' '}
+                    {typeof bedHitTimeSec === 'number'
+                      ? `Bed Hit ${formatSeconds(bedHitTimeSec)}`
+                      : 'Mark Bed Hit'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-amber btn-lg"
+                    onClick={handleFinishBrew}
+                  >
+                    <Square size={16} /> Finish Brew
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -1256,6 +1623,15 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                 <strong>{pace.activeStep?.tempC ?? scaledRecipe.tempC}°C</strong>
               </div>
 
+              {typeof bedHitTimeSec === 'number' && (
+                <div className="temp-badge">
+                  <span className="micro-label">
+                    <Clock size={13} /> Bed Hit
+                  </span>
+                  <strong>{formatSeconds(bedHitTimeSec)}</strong>
+                </div>
+              )}
+
               {scaledRecipe.brewStyle === 'iced' && (
                 <div className="iced-badge">
                   <span className="micro-label">
@@ -1325,14 +1701,15 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
               )}
             </div>
             <div className="steps-list">
-              {scaledRecipe.brewer === 'hario-switch' && (
-                <div className="step-row-header has-switch">
-                  <span>Time</span>
-                  <span>Switch</span>
-                  <span>Phase</span>
-                  <span style={{ textAlign: 'right' }}>Target</span>
-                </div>
-              )}
+              <div className="step-row-header five-col">
+                <span>Time</span>
+                <span>Target</span>
+                <span>
+                  {scaledRecipe.brewer === 'hario-switch' ? 'Switch' : 'Step'}
+                </span>
+                <span>Temp</span>
+                <span>Phase</span>
+              </div>
               {scaledRecipe.steps.map((step, idx) => {
                 const isActive = isRunning && idx === pace.stepIndex;
                 const isDone =
@@ -1342,39 +1719,47 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                   idx > 0
                     ? (scaledRecipe.steps[idx - 1].tempC ?? scaledRecipe.tempC)
                     : scaledRecipe.tempC;
-                const tempChanged =
-                  stepTemp !== scaledRecipe.tempC || (idx > 0 && stepTemp !== prevTemp);
+                const tempDelta = stepTemp - prevTemp;
+                const tempClass =
+                  tempDelta < 0
+                    ? 'changed cooler'
+                    : tempDelta > 0 || stepTemp !== scaledRecipe.tempC
+                      ? 'changed warmer'
+                      : '';
                 const isSwitch = scaledRecipe.brewer === 'hario-switch';
                 return (
                   <div
                     key={step.id}
-                    className={`step-row ${isSwitch ? 'has-switch' : ''} ${
+                    className={`step-row five-col ${
                       isActive ? 'active' : ''
                     } ${isDone ? 'done' : ''}`}
                   >
                     <div className="step-time">
                       {formatSeconds(step.startSec)}–{formatSeconds(step.endSec)}
                     </div>
-                    {isSwitch && (
-                      <div className="step-valve-col">
+                    <div className="step-target">{step.targetWeightG}g</div>
+                    <div className="step-valve-col">
+                      {isSwitch ? (
                         <span className={`valve-col-badge ${step.switchState}`}>
                           {step.switchState.toUpperCase()}
                         </span>
-                      </div>
-                    )}
+                      ) : (
+                        <span className={`phase-pill ${step.type}`}>
+                          {step.type.toUpperCase()}
+                        </span>
+                      )}
+                    </div>
+                    <div className="step-temp-col">
+                      <span className={`temp-pill ${tempClass}`}>
+                        {stepTemp}°C
+                      </span>
+                    </div>
                     <div className="step-info">
                       <div className="step-name">
                         <span>{step.label}</span>
-                        <span className={`phase-pill ${step.type}`}>
-                          {step.type}
-                        </span>
-                        <span className={`temp-pill ${tempChanged ? 'changed' : ''}`}>
-                          {stepTemp}°C
-                        </span>
                       </div>
                       {step.note && <div className="step-note">{step.note}</div>}
                     </div>
-                    <div className="step-target">{step.targetWeightG}g</div>
                   </div>
                 );
               })}
@@ -1393,47 +1778,22 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                 <p className="micro-hint">
                   {pendingBrew.recipeName} · {pendingBrew.actualDoseG}g beans →{' '}
                   {pendingBrew.actualWaterG.toFixed(1)}g water in{' '}
-                  {formatSeconds(pendingBrew.durationSec)} · Grind:{' '}
-                  <strong>{pendingBrew.grindNote || 'Not set'}</strong>
+                  {formatSeconds(pendingBrew.durationSec)}
+                  {typeof pendingBrew.bedHitTimeSec === 'number'
+                    ? ` (Bed hit ${formatSeconds(pendingBrew.bedHitTimeSec)})`
+                    : ''}{' '}
+                  · Grind: <strong>{pendingBrew.grindNote || 'Not set'}</strong>
                 </p>
               </div>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                onClick={() => setShowKeyConfig((v) => !v)}
-                title="Configure Gemini API key for live LLM reviews"
+                onClick={onOpenSettings}
+                title="Configure AI auth mode, API key, and models"
               >
-                <KeyRound size={14} /> Gemini Key
+                <KeyRound size={14} /> AI Settings
               </button>
             </div>
-
-            {showKeyConfig && (
-              <div className="key-config-bar">
-                <input
-                  type="password"
-                  value={geminiKeyInput}
-                  placeholder="Optional Gemini API key (stored locally in browser)"
-                  onChange={(e) => setGeminiKeyInput(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    saveGeminiApiKey(geminiKeyInput);
-                    setShowKeyConfig(false);
-                    void runLlmReview(
-                      pendingBrew,
-                      rating,
-                      tasteTag,
-                      pourFeel,
-                      notes
-                    );
-                  }}
-                >
-                  Save & Re-review
-                </button>
-              </div>
-            )}
 
             <div className="review-modal-grid">
               {/* Left: LLM Pour Review */}
@@ -1546,6 +1906,28 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                     </select>
                   </div>
                 </div>
+                
+                <div className="form-group">
+                  <label>Drinker Nickname (Optional, for History grouping)</label>
+                  <input
+                    type="text"
+                    list="drinker-nicknames-list"
+                    value={drinkerNickname}
+                    placeholder="e.g. Hao Wei, Guest, Morning Solo..."
+                    onChange={(e) => setDrinkerNickname(e.target.value)}
+                  />
+                  <datalist id="drinker-nicknames-list">
+                    {Array.from(
+                      new Set(
+                        brews
+                          .map((b) => b.drinkerNickname?.trim())
+                          .filter((n): n is string => Boolean(n))
+                      )
+                    ).map((nick) => (
+                      <option key={nick} value={nick} />
+                    ))}
+                  </datalist>
+                </div>
 
                 <div className="form-group">
                   <label>How Did the Pour Feel?</label>
@@ -1560,6 +1942,99 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                     <option value="uneven_bed">Uneven coffee bed</option>
                   </select>
                 </div>
+
+                <div className="form-group sensory-grid-box">
+                  <div className="label-action-row">
+                    <label>Sensory Sliders (1 = Low · 5 = High)</label>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={tuneLoading}
+                      onClick={() => void handleRunSensoryTune()}
+                    >
+                      <Sparkles size={13} />{' '}
+                      {tuneLoading ? 'Tuning...' : 'Tune Next Brew (1-Click)'}
+                    </button>
+                  </div>
+                  <div className="sensory-sliders-list">
+                    {(
+                      [
+                        ['acidity', 'Acidity'],
+                        ['sweetness', 'Sweetness'],
+                        ['bitterness', 'Bitterness'],
+                        ['body', 'Body'],
+                        ['clarity', 'Clarity'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <div key={key} className="sensory-slider-row">
+                        <span>{label}</span>
+                        <input
+                          type="range"
+                          min="1"
+                          max="5"
+                          step="1"
+                          value={sensory[key]}
+                          onChange={(e) =>
+                            setSensory((prev) => ({
+                              ...prev,
+                              [key]: Number(e.target.value),
+                            }))
+                          }
+                        />
+                        <strong>{sensory[key]}/5</strong>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {sensoryTune && (
+                  <div className="sensory-tune-card">
+                    <div className="review-panel-top">
+                      <strong>Empirical Barista Tune</strong>
+                      <span className="badge-soft">
+                        {sensoryTune.source === 'gemini' ? 'Stateless LLM' : 'Local Rules'}
+                      </span>
+                    </div>
+                    {sensoryTune.errorNote && (
+                      <div className="micro-hint">{sensoryTune.errorNote}</div>
+                    )}
+                    <p className="review-summary">{sensoryTune.diagnosis}</p>
+                    <div className="tune-meta-pills">
+                      <span className="badge-soft">
+                        <Lock size={11} /> {sensoryTune.grindLockedReason}
+                      </span>
+                      {sensoryTune.leversChanged.map((lv, i) => (
+                        <span key={`lv-${i}`} className="badge-soft">
+                          Lever: {lv}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="tune-actions-row">
+                      <span className="micro-hint">
+                        Target: {sensoryTune.tunedRecipe.tempC}°C ·{' '}
+                        {formatRatio(
+                          sensoryTune.tunedRecipe.doseG,
+                          sensoryTune.tunedRecipe.waterG
+                        )}{' '}
+                        ·{' '}
+                        {formatGrinderSetting(
+                          grinderType,
+                          grinderType === 'baratza-encore'
+                            ? sensoryTune.tunedRecipe.encoreSetting ?? nextEncoreSetting
+                            : sensoryTune.tunedRecipe.c40Clicks ?? nextC40Clicks,
+                          clickMultiplier
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => void handleApplySensoryTune()}
+                      >
+                        <Save size={13} /> Save &amp; Load Tuned Recipe
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="form-group">
                   <label>Your Tasting & Pour Feedback</label>
@@ -1633,7 +2108,7 @@ export const BrewStudio: React.FC<BrewStudioProps> = ({
                       −1 Finer
                     </button>
                     <span className="c40-readout">
-                      <strong>{formatGrinderSetting(grinderType, nextActiveGrindVal)}</strong>
+                      <strong>{formatGrinderSetting(grinderType, nextActiveGrindVal, clickMultiplier)}</strong>
                     </span>
                     <button
                       type="button"
